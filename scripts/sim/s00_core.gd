@@ -6,8 +6,10 @@ extends RefCounted
 const T := 32
 const DAY := 8.0
 const MONTH_DAYS := 30
+const CONSULTATION_FEE := 350
 const SAVE_KEY := "hohotun_trial45_save_v1"
 const DIRS := [[0, 1], [1, 0], [0, -1], [-1, 0]]
+const FACING := [[1, 0], [0, 1], [-1, 0], [0, -1]]
 const FIRST := ["Анна", "Борис", "Вера", "Глеб", "Дина", "Егор", "Жанна", "Илья", "Кира", "Лев", "Мила", "Олег", "Пётр", "Рита", "Семён", "Таня", "Фёдор", "Юля", "Ян", "Зоя"]
 const LAST := ["Пилюлькин", "Градусов", "Бинтов", "Шприцев", "Таблеткин", "Сиропов", "Компрессов", "Йодов", "Ваткин", "Пульсов", "Микстуров", "Клизмин"]
 const FEM := ["Анна", "Вера", "Дина", "Жанна", "Кира", "Мила", "Рита", "Таня", "Юля", "Зоя"]
@@ -63,13 +65,31 @@ func first_room(t: String) -> Variant:
 		if r.type == t: return r
 	return null
 var _re_f0: RegEx
-func msg(t: String) -> void:
+var msg_serial := 0
+func msg(t: String, urgent := false, ui_action := "", room_id := -1) -> void:
 	if _re_f0 == null:
 		_re_f0 = RegEx.new(); _re_f0.compile("(\\d)\\.0(?!\\d)")
 	t = _re_f0.sub(t, "$1", true)
-	msgs.append({"t": S.get("t", 0.0), "text": t})
+	var notice := {"t": S.get("t", 0.0), "text": t, "urgent": urgent}
+	if ui_action != "":
+		notice.action = ui_action
+		notice.room_id = room_id
+	msgs.append(notice)
+	msg_serial += 1
 	if msgs.size() > 200: msgs.pop_front()
 func snd(n: String) -> void: events.append(["snd", n])
+func cash(category: String, amount: float) -> void:
+	S.money += amount
+	if not S.has("ledger"): S.ledger = {}
+	S.ledger[category] = S.ledger.get(category, 0.0) + amount
+
+func change_reputation(delta: float, reason: String) -> void:
+	if is_zero_approx(delta): return
+	var before: float = S.rep
+	S.rep = clampf(before + delta, 0.0, 1000.0)
+	var ledger: Dictionary = S.get_or_add("rep_ledger", {})
+	ledger[reason] = float(ledger.get(reason, 0.0)) + float(S.rep) - before
+
 func drm(t: String) -> Dictionary: return D.rooms[t]
 func hyp(a: float, b: float) -> float: return sqrt(a * a + b * b)
 
@@ -85,7 +105,7 @@ func consts_loaded(_c: Dictionary) -> void: pass
 
 func newGame(li := 0, _quiet := true) -> void:
 	var Lv: Dictionary = D.levels[li]
-	S = {"lv": li, "w": int(Lv.w), "h": int(Lv.h), "money": Lv.money, "rep": Lv.rep, "t": 0.0, "day": 0, "rooms": [], "items": [], "staff": [], "pats": [], "litter": [], "nid": 1, "spawnT": 5.0, "cured": 0, "deaths": 0, "sent": 0, "won": false, "lost": false, "cands": null, "lastMonth": 0, "earn": 0}
+	S = {"lv": li, "w": int(Lv.w), "h": int(Lv.h), "money": Lv.money, "rep": Lv.rep, "t": 0.0, "day": 0, "rooms": [], "items": [], "staff": [], "pats": [], "litter": [], "nid": 1, "spawnT": 8.0, "cured": 0, "deaths": 0, "sent": 0, "won": false, "lost": false, "cands": null, "lastMonth": 0, "earn": 0}
 	S.ent = {"x": int(Lv.entX) if Lv.get("entX") != null else int(floor(Lv.w / 2.0)), "y": int(Lv.h) - 1}
 	mechInit()
 	genCands()
@@ -112,6 +132,7 @@ func inLot(_x, _y) -> bool: return false
 func invBlk() -> void:
 	_blk_cache = null
 	_rgrid_sig = ""
+	_paths.clear()
 func blk() -> Dictionary:
 	if _blk_cache != null and _blk_cache.n == S.nid and _blk_cache.r == S.rooms.size() and _blk_cache.i == S.items.size() and _blk_cache.S == S:
 		return _blk_cache.s
@@ -134,9 +155,11 @@ func walk(x, y) -> bool:
 
 # room id grid cache for BFS speed
 var _rgrid: PackedInt32Array
+var _walls: PackedByteArray
 var _rgrid_sig = ""
+var _paths := {}
 func _room_grid() -> PackedInt32Array:
-	var sig = str(S.w, "x", S.h, ":", S.rooms.size(), ":", S.nid)
+	var sig = str(S.w, "x", S.h, ":", S.rooms.size())
 	if sig == _rgrid_sig and _rgrid.size() == S.w * S.h: return _rgrid
 	_rgrid = PackedInt32Array(); _rgrid.resize(S.w * S.h); _rgrid.fill(-1)
 	for k in S.rooms.size():
@@ -144,15 +167,28 @@ func _room_grid() -> PackedInt32Array:
 		for y in range(r.y, r.y + r.h):
 			for x in range(r.x, r.x + r.w):
 				if x >= 0 and y >= 0 and x < S.w and y < S.h and _rgrid[y * S.w + x] < 0: _rgrid[y * S.w + x] = k
+	_walls.resize(S.w * S.h)
+	var width: int = S.w
+	for i in _rgrid.size():
+		var x := i % width
+		var y := i / width
+		var room = S.rooms[_rgrid[i]] if _rgrid[i] >= 0 else null
+		_walls[i] = int(isHole(x, y) or isWall(room, x, y))
 	_rgrid_sig = sig
 	return _rgrid
 
-func path(sx, sy, tx, ty) -> Variant:
+func path(sx, sy, tx, ty, avoid := Rect2i()) -> Variant:
 	sx = int(round(sx)); sy = int(round(sy)); tx = int(tx); ty = int(ty)
 	if sx == tx and sy == ty: return []
 	var W: int = S.w
 	var H: int = S.h
-	if sx < 0 or sy < 0 or sx >= W or sy >= H: return null
+	if sx < 0 or sy < 0 or sx >= W or sy >= H or tx < 0 or ty < 0 or tx >= W or ty >= H: return null
+	var key: int = (sy * W + sx) * W * H + ty * W + tx
+	var cacheable := not avoid.has_area()
+	if cacheable and _paths.has(key):
+		var cached = _paths[key]
+		return cached.duplicate() if cached != null else null
+	if cacheable and _paths.size() >= 256: _paths.clear()
 	var rg = _room_grid()
 	var prev = PackedInt32Array(); prev.resize(W * H); prev.fill(-1)
 	var q = PackedInt32Array([sy * W + sx])
@@ -170,6 +206,7 @@ func path(sx, sy, tx, ty) -> Variant:
 				p.append({"x": k % W, "y": k / W})
 				k = prev[k]
 			p.reverse()
+			if cacheable: _paths[key] = p.duplicate()
 			return p
 		for d in DIRS:
 			var nx: int = x + d[0]
@@ -177,10 +214,8 @@ func path(sx, sy, tx, ty) -> Variant:
 			if nx < 0 or ny < 0 or nx >= W or ny >= H: continue
 			var n: int = ny * W + nx
 			if prev[n] >= 0: continue
-			var ok: bool
-			if nx == tx and ny == ty: ok = walk0(nx, ny)
-			else: ok = walk0(nx, ny) and not B.has(n)
-			if not ok: continue
+			if not cacheable and avoid.has_point(Vector2i(nx, ny)): continue
+			if _walls[n] or ((nx != tx or ny != ty) and B.has(n)): continue
 			var ia: int = rg[c]
 			var ib: int = rg[n]
 			if ia != ib:
@@ -189,6 +224,7 @@ func path(sx, sy, tx, ty) -> Variant:
 				if not ((ra != null and ra.door.x == x and ra.door.y == y) or (rb != null and rb.door.x == nx and rb.door.y == ny)): continue
 			prev[n] = c
 			q.append(n)
+	if cacheable: _paths[key] = null
 	return null
 
 func doorOut(r) -> Dictionary:
@@ -239,43 +275,90 @@ func validRoom(g: Dictionary) -> Variant:
 	return null if ok else "Перекрывает проход"
 
 # ---------- staff ----------
-func cand_new(k: String) -> Dictionary:
-	var sk = ri(15, 90)
-	return {"name": pname(), "skill": sk, "salary": int(round(D.staff[k].base * (0.6 + sk / 100.0) / 10.0)) * 10}
+func cand_new(k: String, idx := -1) -> Dictionary:
+	var slot_idx: int = idx if idx >= 0 else (S.cands[k].size() if S.get("cands") and S.cands.has(k) else 0)
+	var sk: int = ri(18, 58) if k in ["doctor", "nurse"] and slot_idx == 0 else ri(24, 94)
+	var variant: int = StaffProfiles.next_portrait(self, k, slot_idx)
+	var ident: Dictionary = StaffProfiles.roll_staff_identity(self, k, variant)
+	var c := {"name": str(ident.name), "sex": str(ident.sex), "portrait": variant, "skill": sk, "salary": int(round(D.staff[k].base * (0.6 + sk / 100.0) / 10.0)) * 10}
+	TycoonSystems.decorate_candidate(self, k, slot_idx, c)
+	StaffProfiles.ensure_stats(c, k, slot_idx)
+	return c
 func genCands() -> void:
 	S.cands = {}
 	for k in D.staff:
 		S.cands[k] = []
-		for i in 3: S.cands[k].append(cand_new(k))
+		for i in 3: S.cands[k].append(cand_new(k, i))
 
 func hire(type: String, i: int) -> Variant:
+	if i < 0 or i >= S.cands.get(type, []).size(): return null
 	var c = S.cands[type][i]
-	var s = {"id": S.nid, "type": type, "name": c.name, "skill": c.skill, "salary": c.salary, "x": float(S.ent.x), "y": float(S.ent.y), "path": [], "state": "idle", "room": null, "fat": 0.0, "task": null, "t": 0.0, "dir": 1, "vs": null, "oa": null}
+	if S.rep < hire_reputation(type, c):
+		msg("Кандидат ждёт рейтинг клиники не ниже %d." % hire_reputation(type, c))
+		return null
+	var s = {"id": S.nid, "type": type, "name": c.name, "sex": str(c.get("sex", StaffProfiles.role_sex(type))), "skill": c.skill, "salary": c.salary, "x": float(S.ent.x), "y": float(S.ent.y), "path": [], "state": "idle", "room": null, "fat": 0.0, "task": null, "t": 0.0, "dir": 1, "vs": null, "oa": null}
+	s.portrait = StaffProfiles.portrait_variant(c)
+	TycoonSystems.apply_hire_trait(s, c)
+	if c.get("stats") is Array and c.stats.size() == 3:
+		s.stats = c.stats.duplicate()
+		s.stats_base_sk = int(c.get("stats_base_sk", c.skill))
+	else:
+		StaffProfiles.ensure_stats(s, type, i)
 	S.nid += 1
 	S.staff.append(s)
-	S.cands[type].remove_at(i)
-	S.cands[type].append(cand_new(type))
-	msg(D.staff[type].name + " " + s.name + " принят(а) на работу")
+	S.cands[type][i] = cand_new(type, i)
+	var tr_lbl := TycoonSystems.trait_label(s)
+	msg(StaffProfiles.staff_type_title(s, type, self) + " " + s.name + ((" (" + tr_lbl + ")") if tr_lbl != "" else "") + " " + StaffProfiles.verb(s, "принят", "принята") + " на работу")
 	snd("click")
 	return s
+
+func hire_reputation(role: String, candidate: Dictionary) -> int:
+	if role not in ["doctor", "nurse"]: return 0
+	if candidate.skill >= 85: return 740
+	if candidate.skill >= 72: return 600
+	if candidate.skill >= 62: return 450
+	return 0
+
+func can_work_post(s: Dictionary, post: Dictionary, role := "") -> bool:
+	return drm(post.type).get("staff") == (str(s.get("type", "")) if role.is_empty() else role)
+
+func staff_engaged(s) -> bool:
+	var room = room_by_id(s.room)
+	return (room != null and room.busy != null) or s.get("transport_patient") != null
+
+func may_take_break(s, _post, threshold: float) -> bool:
+	return s.fat >= threshold and not staff_engaged(s)
+
+func staff_work_spot_open(spot: Dictionary) -> bool:
+	return walk(spot.x, spot.y) or spot.get("pose") == "sit" and walk0(spot.x, spot.y)
 
 func fire(id) -> void:
 	var s = staff_by_id(id)
 	if s == null: return
+	if staff_engaged(s):
+		msg("Сотрудник занят пациентом. Дождитесь передачи или окончания лечения.")
+		return
 	var r = room_by_id(s.room)
 	if r: r.staff = null
 	clearSeat(s)
 	S.staff.erase(s)
-	msg(s.name + " уволен(а)")
+	msg(s.name + " " + StaffProfiles.verb(s, "уволен", "уволена"))
 
 func staffReady(r) -> bool:
 	if not drm(r.type).get("staff"): return true
 	var s = staff_by_id(r.staff)
+	if s and not can_work_post(s, r) and not s.get("cover"): return false
 	if drm(r.type).get("machine") and r.cond <= 20: return false
-	return s != null and s.state == "work" and not (s.vs and s.vs.ph != "sat") and s.path.is_empty()
+	if s == null or s.room != r.id or s.state != "work" or not s.path.is_empty(): return false
+	if s.vs and s.vs.ph != "sat": return false
+	return staff_at_work_spot(s, r, spotStaff(r))
+
+func staff_at_work_spot(s, room, spot: Dictionary) -> bool:
+	var tolerance := .1 if room.type == "pharmacy" else 1.0
+	return absf(s.x - spot.x) + absf(s.y - spot.y) <= tolerance
 
 func eff(s) -> float:
-	return (0.5 + s.skill / 100.0) * (1.0 - s.fat / 250.0)
+	return (0.5 + s.skill / 100.0) * (1.0 - s.fat / 250.0) * TycoonSystems.staff_eff_mul(self, s)
 
 # ---------- movement ----------
 func goTo(e, x, y) -> bool:
@@ -309,12 +392,29 @@ func spawnPatient() -> Variant:
 	for z in ds0:
 		if not roomLocked(D.dis[z].cure): ds1.append(z)
 	var ds: Array = ds1 if ds1.size() else ds0
-	var dz = pick(ds)
-	var p = {"id": S.nid, "name": pname(), "dis": dz, "x": float(S.ent.x), "y": float(S.ent.y), "path": [], "state": "seek", "need": "reception", "health": 100.0, "pat": 100.0, "cert": 0.0, "known": false, "wait": 0.0, "room": null, "t": 0.0, "thought": null, "hue": ri(0, 360), "wcDone": rand() < .55, "wcAt": rnd(45, 120), "dir": 1, "vs": null, "oa": null, "wantSeat": null}
+	# A working service attracts referrals. The general pool still brings
+	# patients who need new departments, including recently unlocked ones.
+	var staffed := {}
+	for r in S.rooms:
+		if staffReady(r): staffed[r.type] = true
+	var referrals := ds.filter(func(id): return staffed.has(D.dis[id].cure))
+	var dz = pick_arrival_disease(referrals if not referrals.is_empty() and rand() < .65 else ds)
+	var ident: Dictionary = StaffProfiles.roll_patient_identity(self, str(dz), int(S.nid))
+	var p = {"id": S.nid, "name": str(ident.name), "sex": str(ident.sex), "dis": dz, "x": float(S.ent.x), "y": float(S.ent.y), "path": [], "state": "seek", "need": "reception", "health": 100.0, "pat": 100.0, "cert": 0.0, "known": false, "wait": 0.0, "room": null, "t": 0.0, "thought": null, "hue": ri(0, 360), "wcDone": rand() < .55, "wcAt": rnd(45, 120), "dir": 1, "vs": null, "oa": null, "wantSeat": null}
 	S.nid += 1
 	S.pats.append(p)
 	snd("arrive")
 	return p
+
+func pick_arrival_disease(candidates: Array, current_id := -1) -> String:
+	var recent: Array[String] = []
+	for index in range(S.pats.size() - 1, -1, -1):
+		var patient: Dictionary = S.pats[index]
+		if patient.id == current_id: continue
+		recent.append(str(patient.dis))
+		if recent.size() == 2: break
+	var varied := candidates.filter(func(id): return not recent.has(id))
+	return str(pick(varied if not varied.is_empty() else candidates))
 
 func comfortAt(x, y) -> float:
 	var c = 0.0
@@ -323,9 +423,16 @@ func comfortAt(x, y) -> float:
 			var d = D.items[i.type]
 			c += gnum(d, "comfort") * (0 if i.type == "plant" and gnum(i, "water", 100) < 30 else 1) + gnum(d, "warm")
 	if first_room("toilet") != null: c += 2
+	c += TycoonSystems.lighthead_comfort_bonus(self, float(x), float(y))
 	return minf(c, 8)
 
 func leave(p, why, rep := 0.0) -> void:
+	if p.state not in ["leave", "dead"] and not p.get("story_guest"):
+		if p.get("healed") and not p.get("care_reviewed"):
+			p.care_reviewed = true
+			_record_care_feedback(clampf(float(p.pat) / 100.0, .15, 1.0))
+		elif rep > 0.0:
+			_record_care_feedback(-.65 if why == "🏠" else -1.0)
 	unqueue(p)
 	p.wash = false
 	p.state = "leave"
@@ -333,7 +440,7 @@ func leave(p, why, rep := 0.0) -> void:
 	if S.get("lvw") == null: S.lvw = {}
 	var kk := str(why) + ":" + str(p.get("need"))
 	S.lvw[kk] = gnum(S.lvw, kk, 0) + 1
-	S.rep = maxf(0, S.rep - rep)
+	change_reputation(-rep, "treatment" if why == "😞" else "waiting")
 	goTo(p, S.ent.x, S.ent.y)
 
 func unqueue(p) -> void:
@@ -347,18 +454,42 @@ func unqueue(p) -> void:
 		if r.busy == p.id: r.busy = null
 	p.room = null
 
-func waitSpot(r, p) -> Dictionary:
-	var o = doorOut(r)
-	var bs = []
-	for i in S.items:
-		if i.type == "bench" and absf(i.x - o.x) + absf(i.y - o.y) <= 7: bs.append(i)
-	bs.sort_custom(func(a, b): return absf(a.x - o.x) + absf(a.y - o.y) < absf(b.x - o.x) + absf(b.y - o.y))
-	for b in bs:
+func _available_bench(p, origin, max_dist: float) -> Dictionary:
+	var benches = []
+	for b in S.items:
+		if b.type == "bench" and absf(b.x - origin.x) + absf(b.y - origin.y) <= max_dist: benches.append(b)
+	benches.sort_custom(func(a, b): return absf(a.x - origin.x) + absf(a.y - origin.y) < absf(b.x - origin.x) + absf(b.y - origin.y))
+	for b in benches:
 		if b.get("occ") == null: b.occ = [0, 0]
 		for k in b.occ.size():
-			if not b.occ[k] or pat_by_id(b.occ[k]) == null:
+			if b.occ[k] and pat_by_id(b.occ[k]) != null: continue
+			var dir := int(b.dir) if b.get("dir") != null else 1
+			var front := Vector2i(FACING[dir][0], FACING[dir][1])
+			var side := Vector2i(-front.y, front.x)
+			var seat := Vector2i(int(b.x), int(b.y)) + (Vector2i(0, k) if front.x != 0 else Vector2i(k, 0))
+			for delta: Vector2i in [front, side, -side]:
+				var entry := seat + delta
+				if not walk(entry.x, entry.y) or roomAt(entry.x, entry.y) != null: continue
+				var approach = path(p.x, p.y, entry.x, entry.y)
+				if approach == null: continue
 				b.occ[k] = p.id
-				return {"x": b.x + k, "y": b.y, "pose": "sit", "dir": 1, "seat": "bench", "bench": true, "slot": k}
+				return {"x": seat.x, "y": seat.y, "pose": "sit", "dir": dir, "seat": "bench", "bench": true, "slot": k, "_approach": approach}
+	return {}
+
+func _go_wait_spot(p, w: Dictionary) -> void:
+	if w.has("_approach"):
+		p.path = w._approach
+		w.erase("_approach")
+		p.wantSeat = w
+	else:
+		var reachable := goTo(p, w.x, w.y)
+		p.wantSeat = w if reachable and w.pose != "stand" else null
+		if not reachable and w.get("bench"): releaseBench(p)
+
+func waitSpot(r, p) -> Dictionary:
+	var o = doorOut(r)
+	var seat := _available_bench(p, o, 7.0)
+	if not seat.is_empty(): return seat
 	for k in 20:
 		var x: int = o.x + ri(-2, 2)
 		var y: int = o.y + ri(-2, 2)
@@ -366,11 +497,6 @@ func waitSpot(r, p) -> Dictionary:
 	return {"x": o.x, "y": o.y, "pose": "stand", "dir": 1}
 
 func rCap(_r) -> float: return 1.0
-func dirty_ok(p) -> bool:
-	for i in S.items:
-		if i.type == "bin" and absf(i.x - p.x) + absf(i.y - p.y) < 4: return false
-	return true
-
 func updPatient(p, dt: float) -> void:
 	var dz = D.dis[p.dis]
 	if p.state == "dead":
@@ -379,18 +505,18 @@ func updPatient(p, dt: float) -> void:
 	if p.state == "vip":
 		updVip(p, dt)
 		return
-	if p.get("inf") and S.get("epi") and rand() < dt * .05:
+	if p.get("inf") and p.need != "epidemiology" and S.get("epi") and rand() < dt * .05:
 		for q in S.pats:
-			if not q.get("inf") and not q.get("immune") and not q.get("vip") and q.state != "dead" and absf(q.x - p.x) + absf(q.y - p.y) < 1.6:
+			if not q.get("inf") and q.need != "epidemiology" and not q.get("immune") and not q.get("vip") and q.state != "dead" and absf(q.x - p.x) + absf(q.y - p.y) < 1.6:
 				q.inf = true
 				break
 	if p.state != "leave":
-		p.health -= dt * 0.12 * (0.5 + dz.diff) * gnum(L(), "decay", 1) * (0.65 if icuOn() else 1.0)
+		p.health -= dt * 0.12 * (0.5 + dz.diff) * gnum(L(), "decay", 1) * TycoonSystems.decay_mul(self) * (0.65 if icuOn() else 1.0)
 		if p.health <= 0:
 			die(p, "decay")
 			return
-	if rand() < dt * 0.004 and not roomAt(int(round(p.x)), int(round(p.y))) and dirty_ok(p):
-		S.litter.append({"x": p.x + rnd(-.3, .3), "y": p.y + rnd(-.3, .3)})
+	if rand() < dt * .004:
+		Sim.Hygiene.spill(self, p, 0)
 	if p.state == "seek" or p.state == "queue":
 		var c = comfortAt(round(p.x), round(p.y))
 		p.pat -= dt * patRate(p, c, dt)
@@ -398,7 +524,7 @@ func updPatient(p, dt: float) -> void:
 			patLeave(p)
 			return
 		if rand() < dt * 0.003 and S.items.any(func(i): return i.type == "soda"):
-			S.money += 15; S.earn += 15
+			cash("sales", 15); S.earn += 15
 	if p.vs:
 		if p.vs.ph == "up": return
 		if not ["queue", "treat", "wc2"].has(p.state):
@@ -422,8 +548,8 @@ func updPatient(p, dt: float) -> void:
 			var r = room_by_id(p.room)
 			if r == null:
 				clearSeat(p); p.state = "seek"; return
-			var s = staff_by_id(r.staff)
-			if s and s.state != "work" and not (s.vs and s.vs.ph != "sat"): return
+			if not staffReady(r): return
+			var s = treatment_staff(r)
 			if p.t > 0: p.t -= dt * (eff(s) if s else 1.0)
 			if p.vs and p.vs.ph == "sat" and p.t <= seatT(p.vs.pose, .9): leaveSeat(p)
 			if p.t <= 0:
@@ -464,8 +590,12 @@ func updPatient(p, dt: float) -> void:
 				p.state = "wcD"
 			else:
 				var w = tr.sp.get("wash") if tr.sp.get("wash") else tr.sp.patient
-				goTo(p, w.x, w.y)
-				p.state = "wc3"
+				if goTo(p, w.x, w.y):
+					p.state = "wc3"
+				else:
+					tr.busy = null
+					p.wcDone = true
+					p.state = "seek"
 		"wc2":
 			var tr = room_by_id(p.get("wcRoom"))
 			if tr == null:
@@ -503,10 +633,16 @@ func updPatient(p, dt: float) -> void:
 				p.state = "seek"
 		"leave":
 			if move(p, dt):
+				_forget_walker(p)
 				S.pats.erase(p)
 
+func patient_rooms(p) -> Array: return rooms_of(p.need)
+
+func treatment_staff(room):
+	return staff_by_id(room.staff)
+
 func _pat_seek(p, dt: float) -> void:
-	var rs = rooms_of(p.need)
+	var rs := patient_rooms(p)
 	if rs.is_empty():
 		p.thought = "❓"
 		p.wait += dt
@@ -516,12 +652,20 @@ func _pat_seek(p, dt: float) -> void:
 			var y = ri(S.h - 6, S.h - 2)
 			if walk(x, y) and not roomAt(x, y): goTo(p, x, y)
 		if p.wait > (60 if p.known else 40):
-			msg(p.name + ": нет кабинета «" + drm(p.need).name + "» — отправлен(а) домой")
+			msg(p.name + ": нет кабинета «" + drm(p.need).name + "» — " + StaffProfiles.verb(p, "отправлен", "отправлена") + " домой")
 			S.sent += 1
 			leave(p, "🏠", 3)
 		return
-	rs.sort_custom(func(a, b): return a.queue.size() / rCap(a) < b.queue.size() / rCap(b))
 	var r = rs[0]
+	var best := INF
+	for option in rs:
+		var door = doorOut(option)
+		var travel: float = (absf(door.x - p.x) + absf(door.y - p.y)) / 8.0
+		var delay := 0.0 if staffReady(option) else (3.0 if option.staff != null else 10.0)
+		var score: float = option.queue.size() / rCap(option) + travel + delay
+		if score < best:
+			r = option
+			best = score
 	if p.get("emg"):
 		var k: int = r.queue.size()
 		while k > 1:
@@ -533,49 +677,46 @@ func _pat_seek(p, dt: float) -> void:
 	p.room = r.id
 	p.thought = null
 	p.wait = 0.0
-	var w = waitSpot(r, p)
-	goTo(p, w.x, w.y)
-	p.wantSeat = w if w.pose != "stand" else null
-	if p.get("dir") == null: p.dir = 1
 	p.state = "queue"
+	if not _call_patient(p, r):
+		_go_wait_spot(p, waitSpot(r, p))
+	if p.get("dir") == null: p.dir = 1
+
+func _call_patient(p, room) -> bool:
+	if room.queue.is_empty() or room.queue[0] != p.id or room.busy != null or not staffReady(room): return false
+	p.wantSeat = null
+	if p.vs:
+		if p.vs.ph == "sat": leaveSeat(p)
+		return true
+	var spot := spotPatient(room)
+	if not goTo(p, spot.x, spot.y): return false
+	releaseBench(p)
+	p.wsp = null
+	room.busy = p.id
+	p.state = "enter"
+	return true
+
+func _take_shared_slot(_p, _room) -> bool: return false
+func _advance_waiting(_p, _room, _dt: float) -> bool: return false
 
 func _pat_queue(p, dt: float) -> void:
 	var r = room_by_id(p.room)
 	if r == null:
 		clearSeat(p); p.state = "seek"; return
+	if _call_patient(p, r): return
+	if _take_shared_slot(p, r): return
+	if _advance_waiting(p, r, dt): return
 	if not p.vs:
 		if p.path.size(): move(p, dt)
-		elif p.wantSeat: takeSeat(p, p.wantSeat)
-	p.wc = gnum(p, "wc", 0.0) + dt
-	var tr = null
-	if not p.wcDone:
-		for q in S.rooms:
-			if q.type == "toilet" and q.busy == null and not q.get("dirty") and roomLay(q).sp.get("patient") and absf(q.x - p.x) + absf(q.y - p.y) <= 16:
-				tr = q; break
-	if not p.wcDone and p.wc > p.wcAt and tr and r.queue[0] != p.id and r.queue.size() > 1 and (not p.vs or p.vs.ph == "sat"):
-		tr.busy = p.id
-		p.wcRoom = tr.id
-		r.queue.erase(p.id)
-		p.room = null
-		releaseBench(p)
-		p.wantSeat = null
-		p.thought = "🚽"
-		p.state = "wc1"
-		p.wcGo = false
-		return
-	if r.queue.size() and r.queue[0] == p.id and r.busy == null and staffReady(r):
-		p.wantSeat = null
-		if p.vs:
-			if p.vs.ph == "sat": leaveSeat(p)
-			return
-		if p.path.size(): return
-		r.busy = p.id
-		releaseBench(p)
-		var sp = spotPatient(r)
-		goTo(p, sp.x, sp.y)
-		p.state = "enter"
-
-const R_DUR := {"reception": 3, "gp": 8, "diag": 10, "lab": 7, "pharmacy": 6, "ward": 16, "psych": 12, "pump": 12, "cardio": 13, "surgery": 18, "xray": 9, "genetics": 14, "electro": 11, "reboot": 10, "inflate": 12, "derma": 13}
+		elif p.wantSeat:
+			# Old saves or a layout edit can leave a seat reservation with no
+			# path. A seat transition starts only once the walker is nearby.
+			if absf(p.x - p.wantSeat.x) + absf(p.y - p.wantSeat.y) <= 1.05:
+				takeSeat(p, p.wantSeat)
+			else:
+				releaseBench(p)
+			p.wantSeat = null
+const R_DUR := {"reception": 3, "gp": 6, "diag": 10, "lab": 7, "pharmacy": 6, "ward": 16, "psych": 12, "pump": 12, "cardio": 13, "surgery": 18, "xray": 9, "genetics": 14, "electro": 11, "reboot": 10, "inflate": 12, "derma": 13}
 func r_dur(p) -> float: return float(R_DUR.get(p.need, 8))
 
 func icuOn() -> bool:
@@ -596,13 +737,36 @@ func finish(p, r, s) -> void:
 	var dz = D.dis[p.dis]
 	var sk: float = s.skill if s else 50.0
 	if p.need == "reception":
+		if not p.get("registration_paid"):
+			p.registration_paid = true
+			var fee := roundi(85.0 * TycoonSystems.price_mul(self))
+			cash("patients", fee)
+			S.earn += fee
 		p.need = "gp"; p.state = "seek"; return
 	if p.need == "gp" or drm(p.need).get("diag"):
-		if p.need == "gp": p.cert += 0.25 + sk / 250.0 - dz.diff * 0.15
+		if p.need == "gp":
+			p.cert += 0.35 + sk / 250.0 - dz.diff * 0.15
+			if not p.get("consultation_paid") and r.type == "gp":
+				p.consultation_paid = true
+				var cfee := roundi(float(CONSULTATION_FEE) * TycoonSystems.price_mul(self))
+				cash("patients", cfee)
+				S.earn += cfee
 		else:
-			p.cert += drm(p.need).diag + sk / 400.0
-			S.money += 100; S.earn += 100
+			p.cert += drm(p.need).diag + sk / 400.0 + StaffProfiles.diag_bonus(s)
+			var dfee := roundi(100.0 * TycoonSystems.room_fee_mul(self, r))
+			cash("patients", dfee); S.earn += dfee
+			cash("supplies", -25.0)
+		p.cert += RoomAddons.diag_bonus(self, r) + float(TeamCohesion.synergy_for_room(self, r).diag_add)
+		if TycoonSystems.room_tier(r) >= 1:
+			p.cert += 0.06 * float(TycoonSystems.room_tier(r))
+		if s != null:
+			var phit := float(TycoonSystems.trait_of(s).get("pat_hit", 0.0))
+			if phit > 0.0: p.pat = maxf(5.0, float(p.pat) - phit)
+			if TraitBehaviors.has_coffee_boost(self, s):
+				p.cert += 0.06 if str(s.get("trait", "")) == "coffee_addict" else 0.03
 		p.cert = minf(1.0, p.cert)
+		TycoonSystems.check_unmask_diagnosis(self, p, r)
+		dz = D.dis[p.dis]
 		if p.cert >= 0.8:
 			p.known = true
 			p.need = dz.cure
@@ -611,11 +775,8 @@ func finish(p, r, s) -> void:
 		elif p.need != "gp":
 			p.need = "gp"
 		else:
-			var dr = []
-			for t in ["diag", "lab"]:
-				if first_room(t) != null: dr.append(t)
+			var dr := diagRooms()
 			if dr.size():
-				dr.sort_custom(func(a, b): return queue_len_of(a) < queue_len_of(b))
 				p.need = dr[0]
 			elif p.cert >= 0.5:
 				p.known = true; p.need = dz.cure; lowChanceCheck(p)
@@ -624,32 +785,51 @@ func finish(p, r, s) -> void:
 		return
 	if drm(r.type).get("machine"):
 		var c0: float = r.cond
-		r.cond -= ri(8, 15)
+		r.cond -= maxf(2.0, round(float(ri(8, 15)) * TycoonSystems.room_wear_mul(r, self)))
 		if c0 <= 20 and r.cond <= 0: r.cond = 1
 		r.uses += 1
 		if r.cond <= 0:
 			explode(r); return
 	var ch = cureChance(p, s)
+	cash("supplies", -roundf(float(dz.fee) * (.10 if drm(r.type).get("machine") else .065)))
 	if rand() < ch:
-		p.healed = true
-		S.money += dz.fee; S.earn += dz.fee
-		S.cured += 1
-		if p.get("emg") and S.get("em"): S.em.cured += 1
-		p.inf = false
-		S.rep = minf(1000, S.rep + 4)
-		p.thought = "😊"
-		snd("cash")
-		msg(p.name + " вылечен(а) от «" + dz.name + "» +$" + str(dz.fee))
-		events.append(["healed", p.id])
-		leave(p, "😊", 0)
-	elif rand() < gnum(L(), "failDeath", .5) and not (icuOn() and rand() < .5):
-		msg("💀 Лечение «" + dz.name + "» не удалось: " + p.name + " не выжил(а)")
+		if not start_recovery(p, r, s): complete_treatment(p, r, s)
+		return
+	if s: s.cases_failed = int(s.get("cases_failed", 0)) + 1
+	if TycoonSystems.try_botched_mutation(self, p, r): return
+	if rand() < gnum(L(), "failDeath", .5) and not (icuOn() and rand() < .5):
+		msg("💀 Лечение «" + dz.name + "» не удалось: " + p.name + " " + StaffProfiles.verb(p, "не выжил", "не выжила"))
 		die(p, "fail")
 	else:
-		msg("Лечение не помогло: " + p.name + " уходит недовольным")
+		msg("Лечение не помогло: " + p.name + " уходит " + StaffProfiles.verb(p, "недовольным", "недовольной"))
 		leave(p, "😞", 6)
 
+func start_recovery(_p, _room, _staff) -> bool: return false
+
+func complete_treatment(p, r, s) -> void:
+	if p.get("healed"): return
+	if s: s.cases_cured = int(s.get("cases_cured", 0)) + 1
+	p.healed = true
+	var dz: Dictionary = D.dis[p.dis]
+	var fee_paid := roundi(float(dz.fee) * TycoonSystems.room_fee_mul(self, r))
+	cash("patients", fee_paid)
+	S.earn += fee_paid
+	S.cured += 1
+	if p.get("emg") and S.get("em"): S.em.cured += 1
+	p.inf = false
+	var rep_gain := 5 if TycoonSystems.price_mul(self) < .95 else (4 + TycoonSystems.room_tier(r))
+	if S.rep < 500.0 and p.pat >= 48.0: rep_gain += 1
+	change_reputation(rep_gain, "treatment")
+	snd("cash")
+	var tip_bonus: int = TraitBehaviors.on_patient_cured_bonus(self, p)
+	msg(p.name + " " + StaffProfiles.verb(p, "вылечен", "вылечена") + " от «" + dz.name + "» +$" + str(fee_paid + tip_bonus))
+	TycoonSystems.on_shady_cure(self, p, r)
+	events.append(["healed", p.id])
+	leave(p, "😊")
+
 func die(p, why := "x") -> void:
+	if p.state == "dead": return
+	if not p.get("story_guest"): _record_care_feedback(-1.4)
 	clearSeat(p)
 	p.path = []
 	if S.get("dl") == null: S.dl = {}
@@ -659,19 +839,42 @@ func die(p, why := "x") -> void:
 	p.state = "dead"
 	p.t = 0.0
 	S.deaths += 1
-	S.rep = maxf(0, S.rep - 15)
+	change_reputation(-15, "losses")
 	snd("bad")
 	events.append(["died", p.id])
-	msg("☠ " + p.name + " скончался(ась)… Репутация падает")
+	msg("☠ " + p.name + " " + StaffProfiles.verb(p, "скончался", "скончалась") + "… Репутация падает")
 
 func explode(r) -> void:
 	snd("boom")
+	var orig_cost: float = gnum(r, "cost", drm(r.type).cost)
+	var rebuild_cost: int = maxi(500, int(round(orig_cost * 0.65 / 50.0)) * 50)
+	var ruin := {
+		"id": int(r.id),
+		"type": str(r.type),
+		"x": int(r.x),
+		"y": int(r.y),
+		"w": int(r.w),
+		"h": int(r.h),
+		"side": int(r.side),
+		"tier": int(r.get("tier", 0)),
+		"paint": str(r.get("paint", "")),
+		"planned_service": bool(r.get("planned_service", false)),
+		"rebuild_cost": rebuild_cost,
+	}
+	var ruins: Array = S.get_or_add("ruins", [])
+	for ri_idx in range(ruins.size() - 1, -1, -1):
+		var old_r: Dictionary = ruins[ri_idx]
+		if int(old_r.x) < int(r.x) + int(r.w) and int(old_r.x) + int(old_r.w) > int(r.x) and int(old_r.y) < int(r.y) + int(r.h) and int(old_r.y) + int(old_r.h) > int(r.y):
+			ruins.remove_at(ri_idx)
+	ruins.append(ruin)
 	events.append(["explode", r.id])
-	msg("💥 Аппарат в «" + drm(r.type).name + "» взорвался!")
-	S.rep = maxf(0, S.rep - 25)
-	var rf = int(round(gnum(r, "cost", drm(r.type).cost) * .3))
-	S.money += rf
+	events.append(["explode_at", [float(r.x) + float(r.w) * 0.5, float(r.y) + float(r.h) * 0.5, int(r.id)]])
+	msg("💥 Аппарат в «" + drm(r.type).name + "» взорвался! Завалы можно восстановить в 1 клик.")
+	change_reputation(-25, "equipment")
+	var rf = int(round(orig_cost * .3))
+	cash("grants", rf)
 	msg("Страховка: +$" + str(rf) + ". Пациенты эвакуированы")
+	TycoonSystems.spawn_ghost(self, float(r.x + r.w * 0.5), float(r.y + r.h * 0.5), drm(r.type).name, true)
 	for p in S.pats:
 		if p.room == r.id:
 			clearSeat(p); unqueue(p); p.vs = null; p.state = "seek"
@@ -696,22 +899,36 @@ func updStaff(s, dt: float) -> void:
 		"idle":
 			var cand = []
 			for q in S.rooms:
-				if drm(q.type).get("staff") == s.type and q.staff == null and not (q.type == "research" and resDone()): cand.append(q)
+				if can_work_post(s, q) and q.staff == null and not (q.type == "research" and resDone()): cand.append(q)
 			if cand.size():
 				cand.sort_custom(func(a, b): return hyp(a.x - s.x, a.y - s.y) < hyp(b.x - s.x, b.y - s.y))
-				r = cand[0]
-				r.staff = s.id
-				s.room = r.id
-				var p = spotStaff(r)
-				goTo(s, p.x, p.y)
-				s.state = "goto"
+				for post in cand:
+					var p := spotStaff(post)
+					if not staff_work_spot_open(p) or not goTo(s, p.x, p.y): continue
+					r = post
+					r.staff = s.id
+					s.room = r.id
+					s.state = "goto"
+					break
 			else:
 				move(s, dt)
-				if s.path.is_empty() and rand() < .01:
+				if not s.path.is_empty(): return
+				var occupied = roomAt(roundi(s.x), roundi(s.y))
+				if occupied and occupied.type != "staffroom":
+					var outside := doorOut(occupied)
+					goTo(s, outside.x, outside.y)
+				elif rand() < .01:
 					var x = ri(1, S.w - 2)
 					var y = ri(1, S.h - 2)
 					if walk(x, y) and not roomAt(x, y): goTo(s, x, y)
 		"goto":
+			if r and s.path.is_empty():
+				var target := spotStaff(r)
+				if not staff_at_work_spot(s, r, target) and not goTo(s, target.x, target.y):
+					if r.staff == s.id: r.staff = null
+					s.room = null
+					s.state = "idle"
+					return
 			if move(s, dt):
 				s.state = "work"
 				var rr = r if r else room_by_id(s.room)
@@ -719,18 +936,33 @@ func updStaff(s, dt: float) -> void:
 				s.dir = p.dir if p.get("dir") != null else 1
 				takeSeat(s, p)
 		"work":
-			s.fat = minf(100, s.fat + dt * (0.5 if r and r.busy != null else 0.15))
+			if r and r.staff == s.id and not s.vs and s.path.is_empty():
+				var target := spotStaff(r)
+				if not staff_at_work_spot(s, r, target):
+					if goTo(s, target.x, target.y): s.state = "goto"
+					else:
+						r.staff = null
+						s.room = null
+						s.state = "idle"
+					return
+				if target.get("pose") == "sit" and (s.fat < 90 or first_room("staffroom") == null or r.busy != null):
+					takeSeat(s, target)
+			var clinical_load := .50 if r and r.busy != null else .15
+			if r and r.type in ["reception", "gp", "paygp", "pharmacy", "diag", "lab"]: clinical_load *= .58
+			s.fat = minf(100, s.fat + dt * clinical_load * TycoonSystems.staff_fat_mul(s) * RoomAddons.fatigue_mul(self, r) * float(TeamCohesion.synergy_for_room(self, r).fat_mul))
 			var sr = first_room("staffroom")
-			if s.fat >= 90 and sr and r and r.busy == null:
+			var fat_lim := 82.0 if str(s.get("trait", "")) == "coffee_addict" else 90.0
+			var service_waiting: bool = r != null and r.type in ["reception", "gp", "paygp", "pharmacy", "diag", "lab"] and not r.queue.is_empty()
+			if sr and r and may_take_break(s, r, fat_lim) and (not service_waiting or s.fat >= 97.0):
 				if s.vs:
 					if s.vs.ph == "sat": leaveSeat(s)
 					return
-				var cm = null
-				for t in sr.get("it", []):
-					if t.k == "coffee": cm = t; break
+				var cspot: Dictionary = RoomAddons.pick_free_coffee_spot(self, sr, s)
 				handOver(s, r)
-				if cm and not S.staff.any(func(o): return o != s and (o.state == "tocoffee" or o.state == "coffee")):
-					goTo(s, cm.x, cm.y + 1)
+				if not cspot.is_empty() and goTo(s, int(cspot.x), int(cspot.y)):
+					s.coffee_tx = int(cspot.x)
+					s.coffee_ty = int(cspot.y)
+					s.coffee_dir = int(cspot.face_dir)
 					s.state = "tocoffee"
 				else:
 					var p = restSpot(sr, s)
@@ -739,20 +971,27 @@ func updStaff(s, dt: float) -> void:
 		"tocoffee":
 			var sr = first_room("staffroom")
 			if sr == null:
+				s.erase("coffee_tx"); s.erase("coffee_ty"); s.erase("coffee_dir")
 				s.state = "idle"; return
 			if move(s, dt):
-				s.dir = 3
-				s.oa = {"act": "coffee", "d": 3, "t": 0.0, "T": 3.2}
+				var cdir: int = int(s.get("coffee_dir", 3))
+				s.dir = cdir
+				s.oa = {"act": "coffee", "d": cdir, "t": 0.0, "T": 3.2}
 				s.state = "coffee"
 		"coffee":
 			var sr = first_room("staffroom")
-			if s.oa == null: s.oa = {"act": "coffee", "d": 3, "t": 0.0, "T": 3.2}
+			var cdir2: int = int(s.get("coffee_dir", 3))
+			if s.oa == null: s.oa = {"act": "coffee", "d": cdir2, "t": 0.0, "T": 3.2}
 			s.oa.t += dt
 			s.fat = maxf(0, s.fat - dt * 4)
 			if sr == null:
-				s.oa = null; s.state = "idle"; return
+				s.oa = null; s.erase("coffee_tx"); s.erase("coffee_ty"); s.erase("coffee_dir")
+				s.state = "idle"; return
 			if s.oa.t >= s.oa.T:
 				s.oa = null
+				s.erase("coffee_tx"); s.erase("coffee_ty"); s.erase("coffee_dir")
+				if TraitBehaviors.on_coffee_finished(self, s):
+					return
 				var p = restSpot(sr, s)
 				goTo(s, p.x, p.y)
 				s.state = "torest"
@@ -766,7 +1005,8 @@ func updStaff(s, dt: float) -> void:
 				takeSeat(s, restSpot(sr, s))
 		"rest":
 			if s.vs and s.vs.ph == "down": return
-			s.fat = maxf(0, s.fat - dt * 8 * v24Spd(rCap(first_room("staffroom"))))
+			var rest_mul: float = (1.40 if str(s.get("trait", "")) == "tireless" else 1.0) * RoomAddons.rest_speed_mul(self, first_room("staffroom"))
+			s.fat = maxf(0, s.fat - dt * 8 * rest_mul * v24Spd(rCap(first_room("staffroom"))))
 			if s.fat <= 0:
 				if s.vs:
 					if s.vs.ph == "sat": leaveSeat(s)
@@ -792,28 +1032,58 @@ func task_taken(o) -> bool:
 
 func updHandy(s, dt: float) -> void:
 	match s.state:
+		"tocoffee":
+			var sr_h = first_room("staffroom")
+			if sr_h == null:
+				s.state = "idle"; return
+			if move(s, dt):
+				s.dir = 3
+				s.oa = {"act": "coffee", "d": 3, "t": 0.0, "T": 3.0}
+				s.state = "coffee"
+		"coffee":
+			var sr_h2 = first_room("staffroom")
+			if s.oa == null: s.oa = {"act": "coffee", "d": 3, "t": 0.0, "T": 3.0}
+			s.oa.t += dt
+			s.fat = maxf(0, s.fat - dt * 5)
+			if sr_h2 == null:
+				s.oa = null; s.state = "idle"; return
+			if s.oa.t >= s.oa.T:
+				s.oa = null
+				TraitBehaviors.on_coffee_finished(self, s)
+				s.state = "idle"
 		"idle":
 			# lambdas capture locals by value in GDScript -> keep the running best in a shared dict
 			var acc = {"best": null, "bd": 1e9}
 			var cons = func(x, y, k, o):
 				var d: float = hyp(x - s.x, y - s.y) + (-80.0 if k == "fix" else (-40.0 if k == "wc" else 0.0))
+				if k == "clean": d -= (Sim.Hygiene.litter_weight(o) - 1.0) * 8.0
 				if d < acc.bd:
+					if path(s.x, s.y, x, y) == null: return
 					acc.bd = d; acc.best = {"k": k, "o": o, "x": x, "y": y}
 			for r in S.rooms:
-				if drm(r.type).get("machine") and r.cond < 70 and not S.staff.any(func(h): return h.get("task") and h.task.k == "fix" and h.task.o == r.id):
+				var planned: bool = r.get("planned_service", false) and r.cond < 90 and r.cond >= 70 and r.busy == null and r.queue.is_empty()
+				if drm(r.type).get("machine") and (r.cond < 70 or planned) and not S.staff.any(func(h): return h.get("task") and h.task.k == "fix" and h.task.o == r.id):
 					var q = spotStaff(r)
-					cons.call(q.x, q.y, "fix", r.id)
+					cons.call(q.x, q.y, "planned" if planned else "fix", r.id)
 			for l in S.litter:
 				if not task_taken(l): cons.call(int(round(l.x)), int(round(l.y)), "clean", l)
 			# 1.0.0: a dirty toilet (after a diarrhea patient) is cleaned before ordinary litter
 			for r in S.rooms:
-				if r.type == "toilet" and r.get("dirty") and not task_taken(r):
+				if r.type == "toilet" and r.get("dirty") and r.busy == null and not task_taken(r):
 					var wq = wcCleanSpot(r)
 					if wq: cons.call(wq.x, wq.y, "wc", r)
 			for it in S.items:
+				if it.type == "bin" and gnum(it, "fill", 0) >= 80 and not task_taken(it):
+					for direction in DIRS:
+						var bx: int = int(it.x) + direction[0]
+						var by: int = int(it.y) + direction[1]
+						if walk(bx, by): cons.call(bx, by, "bin", it)
 				if it.type == "plant" and gnum(it, "water", 100) < 50 and not task_taken(it): cons.call(it.x, it.y, "water", it)
 			var best = acc.best
 			if best and goTo(s, best.x, best.y):
+				if best.k == "planned":
+					best.k = "fix"
+					best.planned = true
 				s.task = best
 				s.state = "goto"
 			else:
@@ -825,7 +1095,8 @@ func updHandy(s, dt: float) -> void:
 		"goto":
 			if move(s, dt):
 				s.state = "do"
-				s.t = 4.0 if s.task.k == "fix" else (3.0 if s.task.k == "wc" else 1.5)
+				s.t = 4.0 if s.task.k == "fix" else (4.5 if s.task.k == "wc" else 1.5)
+				if s.task.k == "clean": s.t += Sim.Hygiene.litter_weight(s.task.o) - 1.0
 		"do":
 			s.t -= dt * eff(s)
 			if s.t <= 0:
@@ -834,13 +1105,18 @@ func updHandy(s, dt: float) -> void:
 					var r = room_by_id(k.o)
 					if r: r.cond = 100
 				elif k.k == "clean": S.litter.erase(k.o)
-				elif k.k == "wc": k.o.dirty = false
+				elif k.k == "wc": Sim.Hygiene.clean_toilet(k.o)
+				elif k.k == "bin": k.o.fill = 0.0
 				else: k.o.water = 100.0
 				s.task = null
 				s.state = "idle"
 				s.fat = minf(100, s.fat + 3)
 
 # ---------- world loop ----------
+func _index_walkers() -> bool: return false
+func _refresh_walker(_entity) -> void: pass
+func _forget_walker(_entity) -> void: pass
+
 func update(dt: float) -> void:
 	S.t += dt
 	var nd = int(floor(S.t / DAY))
@@ -849,13 +1125,21 @@ func update(dt: float) -> void:
 		onDay()
 	S.spawnT -= dt
 	if S.spawnT <= 0:
-		S.spawnT = L().spawnEvery / (0.5 + S.rep / 1000.0) * rnd(.6, 1.4)
-		spawnPatient()
+		if may_admit_walk_in():
+			S.spawnT = L().spawnEvery / arrival_rate_factor() * rnd(.87, 1.13)
+			spawnPatient()
+		else:
+			S.spawnT = 3.0
 	for it in S.items:
 		if it.type == "plant": it.water = maxf(0, gnum(it, "water", 100) - dt * 0.15)
-	for p in S.pats.duplicate(): updPatient(p, dt)
+	var indexed := _index_walkers()
+	for p in S.pats.duplicate():
+		updPatient(p, dt)
+		if indexed: _refresh_walker(p)
 	S.pats = S.pats.filter(func(p): return not (p.state == "dead" and p.t > 3))
-	for s in S.staff.duplicate(): updStaff(s, dt)
+	for s in S.staff.duplicate():
+		updStaff(s, dt)
+		if indexed: _refresh_walker(s)
 	for e in S.pats: tickVs(e, dt)
 	for e in S.staff: tickVs(e, dt)
 	tickDoors(dt)
@@ -867,18 +1151,61 @@ func onDay() -> void:
 	v11Day()
 	v11Day2()
 	v12Day()
-	if S.litter.size() > 15: S.rep = maxf(0, S.rep - 2)
 	if S.day % MONTH_DAYS == 0:
-		var sal: int = S.rooms.size() * 50
-		for s in S.staff: sal += int(s.salary)
-		S.money -= sal
-		msg("📆 Новый месяц: зарплаты и содержание −$" + str(sal))
+		var payroll := 0
+		for s in S.staff:
+			payroll += int(s.salary) - clampi(int(s.get("pay_deduction", 0)), 0, int(s.salary))
+			s.erase("pay_deduction")
+		var maintenance := monthly_maintenance()
+		cash("salary", -payroll)
+		cash("maintenance", -maintenance)
+		var sal := payroll + maintenance
+		msg("📆 Новый месяц: зарплаты и содержание −$" + str(sal), true)
 		snd("pa")
 		genCands()
 		events.append(["autosave", null])
 
+func monthly_maintenance(extra_slots := 0) -> int:
+	var cost: int = (S.rooms.size() + extra_slots) * 50
+	for r in S.rooms:
+		if r.get("bed_parent"):
+			cost -= 50
+			continue
+		if drm(r.type).get("machine"): cost += 35
+		cost += 20 * TycoonSystems.room_tier(r)
+	return cost
+
+func _record_care_feedback(outcome: float) -> void:
+	S.care_feedback = clampf(gnum(S, "care_feedback") * .92 + outcome * .08, -1.0, 1.0)
+
+func care_demand_bonus() -> float:
+	return clampf(gnum(S, "care_feedback"), -1.0, 1.0) * .12
+
+func arrival_rate_factor() -> float:
+	var opening := lerpf(.38, 1.0, smoothstep(0.0, 24.0, float(S.day)))
+	var trust := lerpf(.32, 1.38, smoothstep(150.0, 850.0, float(S.rep)))
+	return opening * trust * (1.0 + care_demand_bonus())
+
+func may_admit_walk_in() -> bool:
+	if S.has("challenge") or S.get("sandbox"): return true
+	var elapsed := float(S.day)
+	var opening := smoothstep(0.0, 32.0, elapsed)
+	var capacity := roundi(lerpf(3.0, 8.0, opening)) if int(S.lv) == 0 else roundi(lerpf(4.0, 10.0, opening))
+	var intake := 0
+	var backlog := 0
+	for room in S.rooms:
+		if room.type not in ["reception", "gp", "pharmacy", "lab"]: continue
+		if staffReady(room): intake += 1
+		backlog += maxi(0, room.queue.size() - int(room.busy != null))
+	capacity += mini(12, maxi(0, intake - 3) * 2)
+	var active := 0
+	for p in S.pats:
+		if p.state not in ["leave", "dead", "gone"]: active += 1
+	return active < capacity and backlog < maxi(3, capacity - 2)
+
 func checkEnd() -> void:
 	if S.won or S.lost: return
+	if S.get("sandbox"): return
 	var g = L().goals
 	var l = L().lose
 	if S.cured >= g.cured and netCash() >= g.money and S.rep >= g.rep and (not g.get("value") or hospValue() >= g.value):
@@ -890,8 +1217,12 @@ func checkEnd() -> void:
 		S.lost = true
 		speed = 0
 		snd("bad")
-		var why = "Больница обанкротилась: 2 месяца с долгом больше $10 000." if gnum(S, "bk", 0) >= MONTH_DAYS * 2 else ("Слишком много смертей." if S.deaths >= l.deaths else "Репутация упала ниже плинтуса.")
-		events.append(["lost", why])
+		events.append(["lost", loss_reason()])
+
+func loss_reason() -> String:
+	if gnum(S, "bk", 0) >= MONTH_DAYS * 2: return "Больница обанкротилась: 2 месяца с долгом больше $10 000."
+	if S.deaths >= L().lose.deaths: return "Слишком много смертей."
+	return "Репутация упала ниже плинтуса."
 
 # ---------- hooks implemented by patch layers ----------
 func mechInit() -> void: pass
@@ -907,9 +1238,10 @@ func netCash() -> float: return S.money
 func updVip(_p, _dt: float) -> void: pass
 func patRate(_p, c, _dt) -> float: return 0.35 * (1 - c / 12.0)
 func patLeave(p) -> void:
-	msg(p.name + " ушёл(ла), не дождавшись"); leave(p, "😠", 5); snd("bad")
+	msg(p.name + " " + StaffProfiles.verb(p, "ушёл", "ушла") + ", не дождавшись"); leave(p, "😠", 5); snd("bad")
 func lowChanceCheck(_p) -> void: pass
 func cureChance(_p, _s = null) -> float: return 0.8
+func diagRooms() -> Array: return []
 func handOver(_s, _r) -> void: pass
 func v24Spd(_c) -> float: return 1.0
 func seatT(pose, def: float) -> float: return def
@@ -946,13 +1278,13 @@ func gsz_clamp(g: Dictionary, dw: int, dh: int) -> void:
 
 # gok(): returns null on success or error string
 func buildRoom(g: Dictionary) -> Variant:
-	var bad = "не исследовано" if roomLocked(g.type) else validRoom(g)
+	var bad = ("откроется по миссии во «Входящих»" if LevelMissions.is_room_locked(self, str(g.type)) else ("не исследовано" if roomLocked(g.type) else validRoom(g)))
 	if bad:
 		msg("Нельзя: " + bad); snd("bad"); return bad
 	var cost = roomBuildCost(g)
 	if S.money < cost:
 		msg("Недостаточно денег"); return "Недостаточно денег"
-	S.money -= cost
+	cash("building", -cost)
 	var nr = makeRoom(g.type, g.x, g.y, g.w, g.h, g.side)
 	nr.cost = cost
 	S.rooms.append(nr)
@@ -963,15 +1295,18 @@ func buildRoom(g: Dictionary) -> Variant:
 	for p in S.pats:
 		if p.state == "queue" or p.state == "seek": p.path = []
 	after_build(nr)
+	LevelMissions.tick(self)
 	return null
 
 func after_build(_r) -> void: pass
 
+func room_entrance_open(room) -> bool:
+	var outside := doorOut(room)
+	# Pathfinding allows a blocked last tile for actions such as using furniture.
+	return walk(outside.x, outside.y) and path(S.ent.x, S.ent.y, outside.x, outside.y) != null
+
 func paths_ok() -> bool:
-	for r in S.rooms:
-		var o = doorOut(r)
-		if path(S.ent.x, S.ent.y, o.x, o.y) == null and not (o.x == S.ent.x and o.y == S.ent.y): return false
-	return true
+	return S.rooms.all(room_entrance_open)
 
 func placeItem(type: String, x: int, y: int, _dir = null) -> Variant:
 	var d = D.items[type]
@@ -989,7 +1324,7 @@ func placeItem(type: String, x: int, y: int, _dir = null) -> Variant:
 	if not paths_ok():
 		S.items.pop_back(); invBlk()
 		msg("Это перекроет проход"); snd("bad"); return null
-	S.money -= d.cost
+	cash("building", -d.cost)
 	snd("build")
 	return it
 
@@ -1011,7 +1346,7 @@ func sellRoom(id) -> void:
 			s2.x = float(o.x); s2.y = float(o.y); s2.path = []
 			if ["rest", "torest", "coffee", "tocoffee"].has(s2.state):
 				s2.oa = null; s2.state = "idle"
-	S.money += int(round(gnum(r, "cost", drm(r.type).cost) / 2.0))
+	if not r.get("par") or room_by_id(r.par) == null: cash("building", round(gnum(r, "cost", drm(r.type).cost) / 2.0))
 	S.rooms.erase(r)
 	invBlk()
 	msg("Кабинет продан")
@@ -1019,9 +1354,10 @@ func sellRoom(id) -> void:
 func leavePat(id) -> void:
 	var p = pat_by_id(id)
 	if p:
+		if p.state in ["stretcher", "ambulance_walkout", "partner_wait", "partner_board"]: return
 		if p.get("inf") and S.get("epi"):
-			S.money -= 1500
-			S.rep = maxf(0, S.rep - 8)
+			cash("fines", -1500)
+			change_reputation(-8, "infection")
 			msg("🦠 Заразного отправили домой: штраф −$1500"); snd("bad")
 		S.sent += 1
 		leave(p, "🏠", 2)
@@ -1031,7 +1367,7 @@ func vacc(id) -> void:
 	if p == null: return
 	if S.money < 200:
 		msg("Недостаточно денег"); return
-	S.money -= 200
+	cash("service", -200)
 	p.inf = false; p.immune = true
 	msg("💉 " + p.name + " вакцинирован(а)")
 
@@ -1042,30 +1378,57 @@ func save_json() -> String:
 func load_state(st: Dictionary) -> void:
 	S = st
 	fix_ints()
-	if S.get("mt") == null: mechInit()
+	if S.get("mt") == null:
+		mechInit()
+	else:
+		S.merge({"lots": [], "unl": {}, "rp": 0.0, "loan": 0, "em": null, "epi": null, "vip": null, "quake": null})
+	S.merge({"sent": 0, "earn": 0, "lastMonth": 0})
+	if not S.get("cands"):
+		genCands()
+	else:
+		for type in D.staff:
+			if not S.cands.has(type): S.cands[type] = [cand_new(type, 0), cand_new(type, 1), cand_new(type, 2)]
+			else:
+				for ci in S.cands[type].size():
+					S.cands[type][ci].get_or_add("portrait", StaffProfiles.portrait_variant(S.cands[type][ci]))
+					TycoonSystems.decorate_candidate(self, type, ci, S.cands[type][ci])
 	invBlk()
 	for r in S.rooms:
+		r.merge({"staff": null, "busy": null, "cond": 100, "uses": 0})
 		if r.get("sp") == null or r.get("it") == null:
 			var l = layout(r)
 			r.it = l.items if l != null else []
 			r.sp = l.sp if l != null else {}
-	for e in S.pats + S.staff:
-		e.vs = null; e.path = []; e.wash = false
-		if ["queue", "enter", "treat", "wc1", "wc2", "wc3", "wc4", "wcL", "wcF", "wcD"].has(e.state):
-			e.oa = null; e.state = "seek"; e.room = null; e.wantSeat = null
+	var treatments := {}
+	for p in S.pats:
+		p.merge({"dir": 1, "room": null, "vs": null, "oa": null, "wcDone": false, "thought": null})
+		p.path = []; p.wash = false; p.wantSeat = null
+		var r = room_by_id(p.room) if p.state == "treat" else null
+		if r and r.type == p.need and (r.busy == null or r.busy == p.id) and not treatments.has(r.id):
+			treatments[r.id] = p.id
+			continue
+		p.vs = null
+		if p.state in ["queue", "enter", "treat", "wc1", "wc2", "wc3", "wc4", "wcL", "wcF", "wcD"]:
+			p.oa = null; p.state = "seek"; p.room = null
+		elif p.state == "leave":
+			goTo(p, S.ent.x, S.ent.y)
 	for b in S.items:
 		if b.get("occ") != null: b.occ = [0, 0]
 	for r in S.rooms:
-		r.queue = []; r.busy = null
+		r.busy = treatments.get(r.id)
+		r.queue = [r.busy] if r.busy != null else []
 	for s in S.staff:
+		s.merge({"dir": 1, "room": null, "vs": null, "oa": null})
+		s.path = []; s.wash = false
+		var r = room_by_id(s.room)
+		if s.state == "work" and r and r.staff == s.id and treatments.has(r.id): continue
+		s.vs = null
 		if s.state == "coffee" or s.state == "tocoffee": s.oa = null
 		if ["work", "goto", "torest", "rest", "coffee", "tocoffee"].has(s.state):
 			s.state = "goto"; s.restKey = null
-		var r = room_by_id(s.room)
 		if r and s.type != "handyman":
 			var p = spotStaff(r)
 			goTo(s, p.x, p.y)
-	for s in S.staff:
 		if s.type == "handyman":
 			s.task = null; s.state = "idle"
 	after_load()
@@ -1073,7 +1436,7 @@ func load_state(st: Dictionary) -> void:
 
 func after_load() -> void: pass
 
-const INT_KEYS := ["id", "lv", "w", "h", "x", "y", "nid", "day", "side", "room", "staff", "busy", "cured", "deaths", "sent", "dir", "wcRoom", "slot"]
+const INT_KEYS := ["id", "lv", "w", "h", "x", "y", "nid", "day", "side", "room", "staff", "busy", "cured", "deaths", "sent", "dir", "wcRoom", "slot", "par", "bed_parent", "nS", "tier", "stars", "vip_id"]
 # JSON numbers come back as float; ids/coords must be int for == and dictionary keys
 func fix_ints(o = null) -> void:
 	if o == null: o = S

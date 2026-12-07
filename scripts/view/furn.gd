@@ -7,14 +7,14 @@ static var M := {}
 static func m(name: String) -> StandardMaterial3D:
 	if M.has(name): return M[name]
 	var c = {
-		"wood": [Color(0.62, 0.45, 0.30), 0.55, 0.0], "wood_d": [Color(0.42, 0.29, 0.19), 0.5, 0.0], "white": [Color(0.93, 0.94, 0.95), 0.45, 0.0],
-		"steel": [Color(0.72, 0.75, 0.78), 0.3, 0.7], "dark": [Color(0.18, 0.19, 0.22), 0.5, 0.2], "blue": [Color(0.30, 0.52, 0.80), 0.5, 0.0],
-		"teal": [Color(0.25, 0.65, 0.62), 0.5, 0.0], "green": [Color(0.30, 0.62, 0.32), 0.7, 0.0], "red": [Color(0.80, 0.25, 0.22), 0.5, 0.0],
-		"cream": [Color(0.95, 0.90, 0.78), 0.6, 0.0], "fabric": [Color(0.42, 0.55, 0.72), 0.85, 0.0], "fabric_r": [Color(0.70, 0.33, 0.30), 0.85, 0.0],
-		"glass": [Color(0.70, 0.88, 0.95, 0.45), 0.05, 0.0], "screen": [Color(0.15, 0.55, 0.75), 0.2, 0.0], "pot": [Color(0.74, 0.42, 0.28), 0.7, 0.0],
-		"leaf": [Color(0.24, 0.55, 0.25), 0.8, 0.0], "yellow": [Color(0.95, 0.80, 0.25), 0.5, 0.0], "black": [Color(0.08, 0.08, 0.09), 0.4, 0.0],
-		"paper": [Color(0.97, 0.97, 0.92), 0.9, 0.0], "orange": [Color(0.95, 0.55, 0.18), 0.5, 0.0], "pink": [Color(0.95, 0.62, 0.72), 0.6, 0.0],
-		"purple": [Color(0.55, 0.38, 0.75), 0.5, 0.0], "water": [Color(0.35, 0.70, 0.95, 0.6), 0.05, 0.0], "mattress": [Color(0.88, 0.92, 0.96), 0.8, 0.0],
+		"wood": [Color("#b07d4f"), 0.58, 0.0], "wood_d": [Color("#6b472c"), 0.54, 0.0], "white": [Color("#e0d1b8"), 0.62, 0.0],
+		"steel": [Color("#a89b89"), 0.40, 0.45], "brass": [Color("#c99d52"), 0.34, 0.65], "dark": [Color("#3b332c"), 0.56, 0.15], "blue": [Color("#4b788e"), 0.56, 0.0],
+		"teal": [Color("#4f857b"), 0.56, 0.0], "green": [Color("#547d48"), 0.72, 0.0], "red": [Color("#b55042"), 0.56, 0.0],
+		"cream": [Color("#e6d6bc"), 0.66, 0.0], "fabric": [Color("#9c684b"), 0.85, 0.0], "fabric_r": [Color("#a85444"), 0.85, 0.0],
+		"glass": [Color(0.84, 0.88, 0.84, 0.42), 0.10, 0.0], "screen": [Color("#3d7d7a"), 0.25, 0.0], "pot": [Color("#b56c47"), 0.74, 0.0],
+		"leaf": [Color("#4f753d"), 0.82, 0.0], "yellow": [Color("#d99e3b"), 0.55, 0.0], "black": [Color("#241f1b"), 0.48, 0.0],
+		"paper": [Color("#ebd9be"), 0.88, 0.0], "orange": [Color("#cc7339"), 0.56, 0.0], "pink": [Color("#c97d78"), 0.64, 0.0],
+		"purple": [Color("#82607c"), 0.56, 0.0], "water": [Color(0.46, 0.74, 0.78, 0.58), 0.08, 0.0], "mattress": [Color("#e3d3ba"), 0.82, 0.0],
 	}
 	var v = c.get(name, [Color.MAGENTA, 0.5, 0.0])
 	var mm = Geo.mat(v[0], v[1], v[2])
@@ -52,6 +52,10 @@ static func build(parent: Node3D, k: String, x: int, y: int, fp: Array, dir) -> 
 	var d: float = fp[1]
 	if dir != null and (int(dir) == 0 or int(dir) == 2):
 		w = fp[1]; d = fp[0]
+	build_local(n, k, w, d)
+	return n
+
+static func build_local(n: Node3D, k: String, w := 1.0, d := 1.0) -> void:
 	match k:
 		"desk", "recdesk", "chiefdesk": _desk(n, w, d, k)
 		"chair_office": _chair(n, true)
@@ -84,8 +88,14 @@ static func build(parent: Node3D, k: String, x: int, y: int, fp: Array, dir) -> 
 		"readdesk": _readdesk(n)
 		"aquarium": _aquarium(n)
 		"noticeboard": _noticeboard(n)
+		"ac_unit": _ac_unit(n)
+		"med_cabinet": _med_cabinet(n)
+		"vitals_stand": _vitals_stand(n)
+		"water_cooler": _water_cooler(n)
+		"wall_diploma": _wall_diploma(n)
+		"wall_poster": _wall_poster(n)
+		"wall_clock": _wall_clock(n)
 		_: B(n, Vector3(w * 0.8, 0.6, d * 0.8), "cream", Vector3(0, 0.3, 0))
-	return n
 
 static func _desk(n, w, d, k) -> void:
 	var top = "wood" if k != "recdesk" else "white"
@@ -174,19 +184,27 @@ static func _bed(n, w, d) -> void:
 static func _bench(n, w) -> void:
 	for i in int(w):
 		var x = -w / 2.0 + 0.5 + i
-		B(n, Vector3(0.88, 0.08, 0.46), "teal", Vector3(x, 0.44, 0.02))
-		B(n, Vector3(0.88, 0.42, 0.07), "teal", Vector3(x, 0.72, -0.2))
+		for si in 3:
+			B(n, Vector3(0.90, 0.045, 0.13), "wood", Vector3(x, 0.44, -0.10 + si * 0.14), 0.01)
+		for bi in 2:
+			B(n, Vector3(0.90, 0.14, 0.045), "wood", Vector3(x, 0.63 + bi * 0.16, -0.20), 0.01)
 	for sx in [-1, 1]:
-		B(n, Vector3(0.05, 0.42, 0.42), "steel", Vector3(sx * (w / 2.0 - 0.06), 0.21, 0))
+		B(n, Vector3(0.06, 0.42, 0.44), "wood_d", Vector3(sx * (w / 2.0 - 0.06), 0.21, 0))
+		B(n, Vector3(0.07, 0.05, 0.46), "brass", Vector3(sx * (w / 2.0 - 0.06), 0.56, 0))
 
 static func _plant(n) -> void:
-	C(n, 0.2, 0.15, 0.36, "pot", Vector3(0, 0.18, 0), 14)
+	C(n, 0.21, 0.15, 0.36, "pot", Vector3(0, 0.18, 0), 14)
+	C(n, 0.225, 0.215, 0.045, "pot", Vector3(0, 0.35, 0), 14)
 	SP(n, 0.3, "leaf", Vector3(0, 0.62, 0), 1.2)
 	SP(n, 0.2, "leaf", Vector3(0.12, 0.85, 0.05))
+	SP(n, 0.06, "yellow", Vector3(-0.08, 0.82, 0.10), 0.85)
 
 static func _radiator(n) -> void:
+	B(n, Vector3(0.74, 0.04, 0.16), "cream", Vector3(0, 0.73, -0.36), 0.01)
 	for i in 7:
-		B(n, Vector3(0.08, 0.6, 0.14), "white", Vector3(-0.3 + i * 0.1, 0.42, -0.36), 0.02)
+		B(n, Vector3(0.075, 0.58, 0.14), "cream", Vector3(-0.3 + i * 0.1, 0.42, -0.36), 0.02)
+	C(n, 0.028, 0.028, 0.12, "brass", Vector3(0.39, 0.64, -0.36), 8)
+	C(n, 0.02, 0.02, 0.22, "brass", Vector3(0.39, 0.14, -0.36), 8)
 
 static func _bin(n) -> void:
 	C(n, 0.17, 0.14, 0.45, "steel", Vector3(0, 0.23, 0), 14)
@@ -295,3 +313,94 @@ static func _noticeboard(n) -> void:
 	B(n, Vector3(0.8, 0.6, 0.04), "wood", Vector3(0, 1.5, -0.46))
 	B(n, Vector3(0.2, 0.25, 0.01), "paper", Vector3(-0.2, 1.52, -0.435))
 	B(n, Vector3(0.2, 0.2, 0.01), "yellow", Vector3(0.15, 1.55, -0.435))
+
+static func _ac_unit(n) -> void:
+	# Warm ivory & walnut climate-control cabinet with brass trim and gentle louvers
+	B(n, Vector3(0.58, 1.20, 0.34), "cream", Vector3(0, 0.60, -0.14), 0.04)
+	B(n, Vector3(0.60, 0.045, 0.36), "wood", Vector3(0, 1.21, -0.14), 0.01)
+	B(n, Vector3(0.46, 0.26, 0.03), "dark", Vector3(0, 0.94, 0.032), 0.01)
+	for i in 4:
+		B(n, Vector3(0.42, 0.022, 0.04), "brass", Vector3(0, 0.85 + i * 0.055, 0.038), 0.005)
+	B(n, Vector3(0.44, 0.36, 0.015), "white", Vector3(0, 0.44, 0.032), 0.01)
+	B(n, Vector3(0.16, 0.05, 0.02), "screen", Vector3(0.13, 1.11, 0.035), 0.005)
+	B(n, Vector3(0.62, 0.06, 0.38), "wood_d", Vector3(0, 0.03, -0.14), 0.01)
+
+static func _med_cabinet(n) -> void:
+	# Glass-front clinical medicine cabinet filled with colorful bottles
+	B(n, Vector3(0.68, 1.54, 0.42), "cream", Vector3(0, 0.77, -0.18), 0.03)
+	B(n, Vector3(0.70, 0.06, 0.44), "teal", Vector3(0, 0.03, -0.18), 0.01)
+	B(n, Vector3(0.56, 0.88, 0.04), "dark", Vector3(0, 1.02, 0.015), 0.01)
+	var cols: Array = ["red", "blue", "teal", "yellow", "orange", "green"]
+	for row_i in 3:
+		B(n, Vector3(0.54, 0.024, 0.28), "steel", Vector3(0, 0.66 + row_i * 0.28, -0.06), 0.005)
+		for col_j in 3:
+			C(n, 0.045, 0.045, 0.14, str(cols[(row_i * 2 + col_j) % cols.size()]), Vector3(-0.16 + col_j * 0.16, 0.75 + row_i * 0.28, -0.05), 8)
+	B(n, Vector3(0.58, 0.90, 0.016), "glass", Vector3(0, 1.02, 0.04), 0.005)
+	B(n, Vector3(0.14, 0.04, 0.015), "red", Vector3(0, 0.32, 0.04), 0.004)
+	B(n, Vector3(0.04, 0.14, 0.015), "red", Vector3(0, 0.32, 0.04), 0.004)
+
+static func _vitals_stand(n) -> void:
+	# Rolling ECG & vitals monitor stand
+	B(n, Vector3(0.46, 0.05, 0.46), "dark", Vector3(0, 0.04, -0.12), 0.02)
+	C(n, 0.035, 0.045, 1.18, "steel", Vector3(0, 0.64, -0.16), 10)
+	B(n, Vector3(0.44, 0.34, 0.22), "white", Vector3(0, 1.24, -0.12), 0.025)
+	B(n, Vector3(0.36, 0.24, 0.02), "black", Vector3(0, 1.25, -0.005), 0.008)
+	B(n, Vector3(0.32, 0.20, 0.012), "screen", Vector3(0, 1.25, 0.006), 0.004)
+	B(n, Vector3(0.28, 0.016, 0.016), "green", Vector3(0, 1.25, 0.014), 0.003)
+	SP(n, 0.042, "yellow", Vector3(0.14, 1.44, -0.12))
+	B(n, Vector3(0.34, 0.08, 0.22), "blue", Vector3(0, 0.86, -0.10), 0.015)
+
+static func _water_cooler(n) -> void:
+	# Dispensary water cooler with transparent blue bottle
+	B(n, Vector3(0.44, 0.92, 0.42), "white", Vector3(0, 0.46, -0.18), 0.03)
+	B(n, Vector3(0.46, 0.06, 0.44), "teal", Vector3(0, 0.03, -0.18), 0.01)
+	B(n, Vector3(0.34, 0.14, 0.08), "dark", Vector3(0, 0.72, 0.03), 0.01)
+	B(n, Vector3(0.05, 0.04, 0.05), "blue", Vector3(-0.08, 0.78, 0.055), 0.005)
+	B(n, Vector3(0.05, 0.04, 0.05), "red", Vector3(0.08, 0.78, 0.055), 0.005)
+	C(n, 0.16, 0.17, 0.44, "water", Vector3(0, 1.14, -0.18), 14)
+	C(n, 0.06, 0.06, 0.08, "blue", Vector3(0, 1.38, -0.18), 10)
+	C(n, 0.045, 0.04, 0.14, "paper", Vector3(-0.24, 0.76, -0.14), 10)
+
+static func _wall_diploma(n) -> void:
+	# Display pedestal with framed medical diplomas & golden excellence trophy
+	B(n, Vector3(0.62, 0.78, 0.38), "wood", Vector3(0, 0.39, -0.20), 0.025)
+	B(n, Vector3(0.66, 0.05, 0.42), "wood_d", Vector3(0, 0.80, -0.20), 0.015)
+	B(n, Vector3(0.66, 0.06, 0.42), "wood_d", Vector3(0, 0.03, -0.20), 0.015)
+	# Stand backdrop holding two diplomas
+	B(n, Vector3(0.60, 0.56, 0.05), "wood_d", Vector3(0, 1.12, -0.35), 0.01)
+	B(n, Vector3(0.24, 0.30, 0.02), "brass", Vector3(-0.14, 1.15, -0.32), 0.005)
+	B(n, Vector3(0.18, 0.24, 0.012), "paper", Vector3(-0.14, 1.15, -0.306), 0.003)
+	B(n, Vector3(0.24, 0.26, 0.02), "brass", Vector3(0.14, 1.13, -0.32), 0.005)
+	B(n, Vector3(0.18, 0.20, 0.012), "paper", Vector3(0.14, 1.13, -0.306), 0.003)
+	# Golden trophy cup on pedestal top
+	C(n, 0.07, 0.09, 0.07, "dark", Vector3(0.0, 0.86, -0.14), 12)
+	C(n, 0.035, 0.045, 0.11, "brass", Vector3(0.0, 0.94, -0.14), 12)
+	C(n, 0.11, 0.06, 0.14, "brass", Vector3(0.0, 1.05, -0.14), 14)
+
+static func _wall_poster(n) -> void:
+	# Medical anatomy presentation easel near the room wall (double-sided chart for all 4 walls)
+	B(n, Vector3(0.54, 0.05, 0.36), "steel", Vector3(0, 0.025, -0.18), 0.015)
+	for sx in [-1.0, 1.0]:
+		C(n, 0.022, 0.026, 0.92, "steel", Vector3(sx * 0.20, 0.48, -0.22), 8)
+	B(n, Vector3(0.64, 0.76, 0.05), "wood", Vector3(0, 1.14, -0.22), 0.015)
+	for side_z in [-1.0, 1.0]:
+		var bz: float = -0.22 + side_z * 0.030
+		var dz: float = -0.22 + side_z * 0.042
+		B(n, Vector3(0.56, 0.66, 0.016), "paper", Vector3(0, 1.14, bz), 0.005)
+		B(n, Vector3(0.16, 0.20, 0.012), "pink", Vector3(-0.11, 1.22, dz), 0.01)
+		B(n, Vector3(0.16, 0.20, 0.012), "pink", Vector3(0.11, 1.22, dz), 0.01)
+		SP(n, 0.058, "red", Vector3(0.0, 1.16, dz + side_z * 0.006))
+		B(n, Vector3(0.36, 0.04, 0.012), "teal", Vector3(0.0, 0.96, dz), 0.004)
+		B(n, Vector3(0.28, 0.03, 0.012), "blue", Vector3(0.0, 0.89, dz), 0.004)
+
+static func _wall_clock(n) -> void:
+	# Tall mahogany grandfather/clinic regulator clock
+	B(n, Vector3(0.46, 0.14, 0.36), "wood_d", Vector3(0, 0.07, -0.20), 0.02)
+	B(n, Vector3(0.34, 1.16, 0.28), "wood", Vector3(0, 0.72, -0.22), 0.02)
+	B(n, Vector3(0.22, 0.64, 0.02), "glass", Vector3(0, 0.66, -0.075), 0.005)
+	C(n, 0.055, 0.055, 0.03, "brass", Vector3(0, 0.50, -0.14), 12)
+	B(n, Vector3(0.44, 0.42, 0.32), "wood_d", Vector3(0, 1.46, -0.20), 0.03)
+	var dial := C(n, 0.16, 0.16, 0.03, "white", Vector3(0, 1.46, -0.035), 18)
+	dial.rotation.x = PI * 0.5
+	B(n, Vector3(0.02, 0.10, 0.015), "black", Vector3(0, 1.50, -0.015), 0.002)
+	B(n, Vector3(0.09, 0.02, 0.015), "red", Vector3(0.04, 1.46, -0.015), 0.002)

@@ -8,6 +8,8 @@ class_name SimBody
 extends Sim42
 
 const TURN_W := 5.5          # rad/s turning speed
+const CORNER_DOT := 0.57     # corners sharper than ~55° require a stop
+const WALK_ANGLE := 0.32     # no forward travel while still turning into the path
 const ACC := 2.4
 const DEC := 3.0
 const PAT_VMAX := 1.45
@@ -15,7 +17,10 @@ const STAFF_VMAX := 1.7
 const REACT_T := 2.75
 const PERSONAL := 0.62       # metres
 
-var occ_grid = {}           # tile -> [entities] rebuilt each step
+const WALKER_CELL := 1.0
+var _walker_cells := {}
+var _walker_location := {}
+var _walkers_indexed := false
 
 static func dirYaw(d) -> float:
 	match int(d if d != null else 1):
@@ -50,25 +55,29 @@ func move(e, dt: float, sp := 2.2) -> bool:
 	var goal = atan2(dx, dy)
 	var err = angd(goal, e.yaw)
 	e.dir = (0 if dx > 0 else 2) if absf(dx) >= absf(dy) else (1 if dy > 0 else 3)
-	# remaining distance along the path (for braking)
+	# Brake towards the next sharp corner, not just the end of the whole route.
+	var sharp_corner := false
+	if e.path.size() > 1:
+		var nx: float = e.path[1].x - n.x
+		var ny: float = e.path[1].y - n.y
+		var span := hyp(nx, ny)
+		sharp_corner = span > 1e-5 and (dx * nx + dy * ny) / (d * span) < CORNER_DOT
 	var rem = d
-	var last = n
-	for i in range(1, mini(e.path.size(), 6)):
-		var q = e.path[i]
-		rem += hyp(q.x - last.x, q.y - last.y)
-		last = q
-	if e.path.size() > 6: rem += 10.0
+	if not sharp_corner:
+		var last = n
+		for i in range(1, mini(e.path.size(), 6)):
+			var q = e.path[i]
+			rem += hyp(q.x - last.x, q.y - last.y)
+			last = q
+		if e.path.size() > 6: rem += 10.0
 	var turn = clampf(err, -TURN_W * dt, TURN_W * dt)
 	e.yaw = wrapf(e.yaw + turn, -PI, PI)
 	var aerr = absf(angd(goal, e.yaw))
-	var target = minf(vmax, sqrt(2.0 * DEC * maxf(0.0, rem)))
-	e.turning = false
-	if aerr > 1.75 or (e.v < 0.2 and aerr > 0.6):
-		target = 0.0  # turn in place first
-		e.turning = absf(turn) > 1e-4
-	else:
-		target *= clampf(cos(aerr) * 1.15, 0.25, 1.0)
-		target = maxf(0.12, target)
+	e.turning = aerr > WALK_ANGLE
+	if e.turning:
+		e.v = move_toward(e.v, 0.0, DEC * dt)
+		return false
+	var target = maxf(0.12, minf(vmax, sqrt(2.0 * DEC * rem)))
 	# courtesy wait: someone standing right ahead
 	if target > 0 and _blocked_ahead(e, goal):
 		e.yw = gnum(e, "yw", 0.0) + dt
@@ -82,7 +91,7 @@ func move(e, dt: float, sp := 2.2) -> bool:
 	if d <= st:
 		e.x = float(n.x); e.y = float(n.y)
 		e.path.pop_front()
-		if e.path.is_empty(): e.v = 0.0
+		if sharp_corner or e.path.is_empty(): e.v = 0.0
 		return _arrived(e)
 	e.x += dx / d * st
 	e.y += dy / d * st
@@ -94,14 +103,55 @@ func _arrived(e) -> bool:
 func _blocked_ahead(e, yaw: float) -> bool:
 	var fx = sin(yaw)
 	var fy = cos(yaw)
+	if _walkers_indexed:
+		var cell := _walker_cell(e)
+		for y in range(cell.y - 1, cell.y + 2):
+			for x in range(cell.x - 1, cell.x + 2):
+				var bucket = _walker_cells.get(Vector2i(x, y))
+				if bucket == null: continue
+				for o in bucket:
+					if _blocks(e, o, fx, fy): return true
+		return false
 	for o in S.pats:
 		if _blocks(e, o, fx, fy): return true
 	for o in S.staff:
 		if _blocks(e, o, fx, fy): return true
 	return false
 
+func _walker_cell(e) -> Vector2i:
+	return Vector2i(floori(e.x / WALKER_CELL), floori(e.y / WALKER_CELL))
+
+func _index_walkers() -> bool:
+	_walkers_indexed = S.pats.size() + S.staff.size() >= 32
+	_walker_cells.clear()
+	_walker_location.clear()
+	if not _walkers_indexed: return false
+	for e in S.pats: _add_walker(e, _walker_cell(e))
+	for e in S.staff: _add_walker(e, _walker_cell(e))
+	return true
+
+func _add_walker(e, cell: Vector2i) -> void:
+	if not _walker_cells.has(cell): _walker_cells[cell] = []
+	_walker_cells[cell].append(e)
+	_walker_location[e.id] = cell
+
+func _forget_walker(e) -> void:
+	if not _walkers_indexed or not _walker_location.has(e.id): return
+	var cell: Vector2i = _walker_location[e.id]
+	var bucket: Array = _walker_cells[cell]
+	bucket.erase(e)
+	if bucket.is_empty(): _walker_cells.erase(cell)
+	_walker_location.erase(e.id)
+
+func _refresh_walker(e) -> void:
+	if not _walker_location.has(e.id): return
+	var cell := _walker_cell(e)
+	if _walker_location[e.id] == cell: return
+	_forget_walker(e)
+	_add_walker(e, cell)
+
 func _blocks(e, o, fx: float, fy: float) -> bool:
-	if is_same(o, e) or o.get("vs") or o.state == "dead": return false
+	if is_same(o, e) or o.get("vs") or o.state in ["dead", "shift_home"]: return false
 	var ox: float = o.x - e.x
 	var oy: float = o.y - e.y
 	var ahead = ox * fx + oy * fy
@@ -142,6 +192,7 @@ func body_tick(e, dt: float) -> void:
 
 func update(dt: float) -> void:
 	super.update(dt)
+	_walkers_indexed = false
 	for e in S.pats: body_tick(e, dt)
 	for e in S.staff: body_tick(e, dt)
 

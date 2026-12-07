@@ -184,13 +184,14 @@ func buildRoom(g: Dictionary) -> Variant:
 	var cost = roomBuildCost(g)
 	if S.money < cost:
 		msg("Недостаточно денег"); return "Недостаточно денег"
-	S.money -= cost
+	cash("building", -cost)
 	var nr = makeRoom(g.type, g.x, g.y, g.w, g.h, g.side)
 	nr.cost = cost
 	var n = v25N(g.type, g.w, g.h, g.side)
 	if not v25Slot(g.type): nr.cap = cap_v24(g.type, g.w, g.h)
 	S.rooms.append(nr)
 	if n > 1: v25Split(nr, n)
+	if nr.type == "gp": _open_gp_aisle(nr)
 	invBlk()
 	snd("build")
 	msg("Построено: " + d.name + ((" на " + str(n) + " места") if n > 1 else "") + ((" — наймите: " + D.staff[d.staff].name + ((" ×" + str(n)) if n > 1 else "")) if d.get("staff") else ""))
@@ -205,9 +206,7 @@ func sellRoom(id) -> void:
 	if m == null:
 		super.sellRoom(id); return
 	for s in S.rooms.filter(func(x): return x.get("par") == m.id):
-		var mo = S.money
 		super.sellRoom(s.id)
-		S.money = mo
 	super.sellRoom(m.id)
 
 func after_load() -> void:
@@ -217,6 +216,90 @@ func after_load() -> void:
 			var n = v25N(r.type, r.w, r.h, r.side)
 			r.nS = 1
 			if n > 1: v25Split(r, n)
+	for room in S.rooms:
+		if room.type == "gp" and not room.get("par"): _open_gp_aisle(room)
+	invBlk()
+
+# A desk spans two tiles. Either end can face the same chair. Keep the
+# existing layout if every chair has an aisle from the door, including saves.
+func _open_gp_aisle(room: Dictionary) -> void:
+	var stations := v25Group(room)
+	var desks := []
+	for station in stations:
+		for item in station.it:
+			if item.k == "desk" and int(item.fp[0]) == 2 and int(item.fp[1]) == 1: desks.append(item)
+	if desks.size() != stations.size(): return
+	var inside := inner(room)
+	var door := doorInner(room)
+	var start := Vector2i(door.x, door.y)
+	var area := Rect2i(inside.x, inside.y, inside.w, inside.h)
+	var occupied := {}
+	var chairs: Array[Vector2i] = []
+	for station in stations:
+		for item in station.it:
+			if item.k == "desk": continue
+			for tile in tilesOf(item.x, item.y, item.fp):
+				var cell := Vector2i(tile[0], tile[1])
+				occupied[cell] = true
+				if item.k in ["chair_plain", "chair_office"]: chairs.append(cell)
+	# At most three stations. Try the current desk positions first.
+	for mask in range(1 << desks.size()):
+		var blocked := occupied.duplicate()
+		var origins: Array[int] = []
+		var fits := true
+		for i in desks.size():
+			var desk: Dictionary = desks[i]
+			var x := int(desk.x)
+			if mask & (1 << i):
+				var seat_x := int(stations[i].sp.staff.x)
+				x = seat_x - 1 if x == seat_x else seat_x
+			origins.append(x)
+			for dx in 2:
+				var cell := Vector2i(x + dx, desk.y)
+				if not area.has_point(cell) or blocked.has(cell): fits = false
+				blocked[cell] = true
+		if not fits or blocked.has(start): continue
+		var queue: Array[Vector2i] = [start]
+		var seen := {start: true}
+		for cell in queue:
+			for direction in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+				var next: Vector2i = cell + direction
+				if area.has_point(next) and not blocked.has(next) and not seen.has(next):
+					seen[next] = true
+					queue.append(next)
+		if chairs.all(func(c): return seen.has(c + Vector2i.LEFT) or seen.has(c + Vector2i.RIGHT)):
+			for i in desks.size(): desks[i].x = origins[i]
+			return
+	# In a three-tile-deep office, a side entrance can be cut off
+	# by a whole row of chair/desk/chair sets. Face the pairs along
+	# the wall to leave a continuous aisle across all stations.
+	if area.size.y != 3 or not stations.all(func(s): return s.sp.staff.y == inside.y): return
+	for station in stations:
+		var x := int(station.sp.staff.x) - 1
+		var y := int(inside.y)
+		for item in station.it:
+			match str(item.k):
+				"desk":
+					item.x = x+1; item.y = y; item.fp = [1, 2]; item.dir = 0
+				"chair_office":
+					item.x = x; item.y = y; item.dir = 0
+				"chair_plain":
+					item.x = x+2; item.y = y; item.dir = 2
+				"cabinet":
+					item.x = x+3; item.y = y
+		_turn_gp_seat(station.sp.staff, x, y, 0, staff_by_id(station.staff))
+		_turn_gp_seat(station.sp.patient, x+2, y, 2, pat_by_id(station.busy))
+	invBlk()
+	for station in stations:
+		var worker = staff_by_id(station.staff)
+		if worker and worker.state == "goto": goTo(worker, station.sp.staff.x, station.sp.staff.y)
+
+func _turn_gp_seat(spot: Dictionary, x: int, y: int, facing: int, actor) -> void:
+	var sitting_here: bool = actor != null and actor.get("vs") != null and actor.vs.sp.x == spot.x and actor.vs.sp.y == spot.y
+	spot.x = x; spot.y = y; spot.dir = facing
+	if sitting_here:
+		actor.vs.sp = spot
+		actor.x = float(x); actor.y = float(y); actor.dir = facing
 
 func v25Split(m, n: int) -> void:
 	m.nS = n
@@ -239,8 +322,24 @@ func v25Group(r) -> Array:
 	if m == null: return [r]
 	var o = [m]
 	for x in S.rooms:
-		if x.get("par") == m.id: o.append(x)
+		if x.get("par") == m.id and x.type == m.type: o.append(x)
 	return o
+
+func _take_shared_slot(p, room) -> bool:
+	if int(room.get("nS", 1)) < 2 and room.type not in Sim.Beds.TYPES: return false
+	var next := int(room.busy != null and not room.queue.is_empty() and room.queue[0] == room.busy)
+	if room.queue.size() <= next or room.queue[next] != p.id: return false
+	for slot in v25Group(room):
+		if slot == room or slot.busy != null or not slot.queue.is_empty() or not staffReady(slot): continue
+		if slot.type in Sim.Beds.TYPES and (p.get("post_booking") or Sim.Beds.booked_for(self, slot)): continue
+		room.queue.erase(p.id)
+		slot.queue.append(p.id)
+		p.room = slot.id
+		if _call_patient(p, slot): return true
+		slot.queue.erase(p.id)
+		room.queue.insert(next, p.id)
+		p.room = room.id
+	return false
 
 func roomItem(sp, k) -> Variant:
 	if sp == null: return null

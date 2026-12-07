@@ -3,13 +3,14 @@ class_name Sim11
 extends SimMech
 
 const TUT_TEXT := [
-	"1/7 Нажмите 🏗 Кабинеты → «Регистратура», поставьте её у входа и нажмите ✔",
-	"2/7 Нажмите 👩‍⚕️ Нанять → регистратор. Он сам займёт стойку",
-	"3/7 Постройте «Кабинет терапевта» — там ставят диагноз",
-	"4/7 Наймите врача для кабинета терапевта",
-	"5/7 Постройте «Аптеку» — там лечат большинство болезней",
-	"6/7 Наймите медсестру для аптеки",
-	"7/7 Постройте «Сканер-кабинет» и наймите второго врача — диагноз точнее, меньше смертей"]
+	"1/8 Постройте регистратуру у входа. Откройте 🏗 Кабинеты, выберите место и нажмите ✔",
+	"2/8 Наймите регистратора. Он сам займёт стойку",
+	"3/8 Постройте кабинет терапевта для постановки диагноза",
+	"4/8 Наймите врача для кабинета терапевта",
+	"5/8 Постройте аптеку для лечения первых пациентов",
+	"6/8 Наймите медсестру для аптеки",
+	"7/8 Поставьте скамейку и урну у регистратуры. Так пациентам будет удобнее ждать",
+	"8/8 Дождитесь первого выздоровления. Нажмите на пациента, чтобы увидеть очередь и найти нужный кабинет"]
 
 func netCash() -> float: return S.money - gnum(S, "loan", 0)
 
@@ -20,7 +21,12 @@ func cureChance(p, s = null) -> float:
 	else:
 		var b = bestSkill(drm(dz.cure).get("staff") if D.rooms.has(dz.cure) else null)
 		sk = b if b else 50.0
-	return maxf(.05, minf(.97, 0.55 + p.cert * 0.35 + sk / 400.0) - gnum(L(), "risk", 0) * (0.5 + dz.diff))
+	var stat_add: float = StaffProfiles.cure_bonus(s) if s != null else 0.0
+	var r_cur = room_by_id(p.get("room"))
+	if r_cur == null or str(r_cur.get("type", "")) != str(dz.cure):
+		r_cur = first_room(str(dz.cure))
+	var addon_add: float = RoomAddons.cure_bonus(self, r_cur)
+	return maxf(.05, minf(.97, 0.55 + p.cert * 0.35 + sk / 400.0 + stat_add + addon_add) - gnum(L(), "risk", 0) * (0.5 + dz.diff))
 
 func bestSkill(t) -> float:
 	var b = 0.0
@@ -29,18 +35,25 @@ func bestSkill(t) -> float:
 	return b
 
 func diagRooms() -> Array:
-	var o = []
-	for t in ["diag", "lab", "xray"]:
-		if first_room(t) != null: o.append(t)
-	return o
+	var loads := {}
+	for r in S.rooms:
+		var definition := drm(r.type)
+		if not definition.get("diag"): continue
+		if definition.get("machine") and r.cond <= 20: continue
+		if r.staff == null: continue
+		var cost := float(r.queue.size()) / rCap(r) + (0.0 if staffReady(r) else 3.0)
+		loads[r.type] = minf(cost, loads.get(r.type, INF))
+	var choices := loads.keys()
+	choices.sort_custom(func(a, b): return loads[a] < loads[b])
+	return choices
 
 func lowChanceCheck(p) -> void:
 	if p.get("force") or p.cert >= 0.99: return
 	var mc: float = .6 if S.get("minCh") == null else S.minCh
 	if cureChance(p) < mc:
-		var dr = diagRooms()
+		var dr := diagRooms()
 		if dr.size():
-			p.need = dr[int(floor(rand() * dr.size()))]
+			p.need = dr[0]
 			p.thought = "🔍"
 
 func treatNow(id) -> void:
@@ -94,7 +107,7 @@ func v11Day() -> void:
 		if r.queue.size() >= 6 * rCap(r): S.over.append(r.id)
 	if S.over.size() and d % 3 == 0:
 		var r = room_by_id(S.over[0])
-		msg("⚠ Перегрузка: «" + drm(r.type).name + "», очередь " + str(r.queue.size()) + ". Постройте ещё один или наймите сменщика")
+		msg("⚠ Перегрузка: «" + drm(r.type).name + "», очередь " + str(r.queue.size()) + ". Постройте ещё один или наймите сменщика", true, "room", int(r.id))
 
 func resDone() -> bool:
 	var lk = L().get("locked")
@@ -127,16 +140,19 @@ func v11Day2() -> void:
 			msg("🔬 Исследования стоят: " + ("в лаборатории нет сотрудника" if first_room("research") else "постройте исследовательский отдел"))
 	if d % 5 == 3:
 		var idle = idleStaff()
-		if idle.size(): msg("👤 Без кабинета: " + str(idle.size()) + " сотр. — постройте кабинет или уволите лишних")
+		if idle.size(): msg("👤 Свободны для назначения: %d · откройте список персонала." % idle.size(), false, "staff")
 	for r in S.rooms:
 		if drm(r.type).get("machine") and r.cond <= 20 and d % 3 == 0: msg("🔧 «" + drm(r.type).name + "» закрыт: износ " + str(int(r.cond)) + "%. Нужен разнорабочий")
 
 func idleStaff() -> Array:
-	return S.staff.filter(func(s): return s.type != "handyman" and s.room == null)
+	var reserves: Array = S.get("reserve_team", {}).values()
+	return S.staff.filter(func(s):
+		return s.type not in ["handyman", "orderly"] and s.room == null and s.state == "idle" and not s.get("vs") and s.id not in reserves)
 
 func tutStep() -> int:
 	if S.lv != 0 or S.get("tutOff") or S.won or S.lost: return -1
-	var c = [first_room("reception") != null, has_staff("receptionist"), first_room("gp") != null, has_staff("doctor"), first_room("pharmacy") != null, has_staff("nurse"), first_room("diag") != null and S.staff.filter(func(s): return s.type == "doctor").size() >= 2]
+	var comfort = S.items.any(func(i): return i.type == "bench") and S.items.any(func(i): return i.type == "bin")
+	var c = [first_room("reception") != null, has_staff("receptionist"), first_room("gp") != null, has_staff("doctor"), first_room("pharmacy") != null, has_staff("nurse"), comfort, S.cured > 0]
 	for i in c.size():
 		if not c[i]: return i
 	S.tutOff = 1
@@ -155,7 +171,10 @@ func chips() -> Array:
 		for k in lk:
 			if not S.unl.get(k) and (nx == null or lk[k] < lk[nx]): nx = k
 		h.append(["🔬 " + str(int(floor(S.rp))) + "/" + str(int(lk[nx])), ""])
-	if S.get("em"): h.append(["🚑 " + str(S.em.cured) + "/" + str(S.em.n) + " · " + str(maxi(0, S.em.until - d)) + "д", "#a33"])
+	if S.get("em"):
+		var vehicle = S.get("ambulance")
+		var label := "🚑 Скорая в пути" if vehicle and vehicle.phase == "approach" else "🚑 %d/%d · %dд" % [int(S.em.cured), int(S.em.n), maxi(0, int(S.em.until) - d)]
+		h.append([label, "#a33"])
 	if S.get("epi"):
 		var n = S.pats.filter(func(p): return p.get("inf") and p.state != "dead").size()
 		h.append(["🦠 " + str(n) + " · инсп. " + str(maxi(0, S.epi.until - d)) + "д", "#585"])
@@ -172,6 +191,6 @@ func chips() -> Array:
 			h.append(["🎩 VIP " + str(v.n) + "/" + str(v.n + vp.vt.size()) + " " + m, "#764"])
 	if S.get("quake"): h.append(["🌋", "#a52"])
 	var idle = idleStaff().size()
-	if idle: h.append(["👤 " + str(idle) + " без каб.", "#555"])
+	if idle: h.append(["👤 " + str(idle) + " свободны", "#555"])
 	if S.get("over") and S.over.size(): h.append(["⚠ очередь", "#a60"])
 	return h

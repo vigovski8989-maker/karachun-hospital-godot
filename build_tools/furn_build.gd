@@ -78,10 +78,15 @@ func _arrays(p: PackedFloat32Array, n: PackedFloat32Array, uv: PackedFloat32Arra
 	if has_uv: a[Mesh.ARRAY_TEX_UV] = U
 	return a
 
-func _mesh(surfs: Array) -> ArrayMesh:
+func _mesh(surfs: Array, key := "") -> ArrayMesh:
 	var im = ImporterMesh.new()
 	for s in surfs:
 		var a = _arrays(_f32(s.p), _f32(s.n), _f32(s.uv))
+		if key == "bed" and s.mat.c == "#8fc3e8":
+			# The bedspread and mattress shared their top plane.
+			var vertices: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
+			for i in vertices.size(): vertices[i].y += .012
+			a[Mesh.ARRAY_VERTEX] = vertices
 		var st = SurfaceTool.new()
 		st.create_from_arrays(a)
 		st.index()
@@ -95,7 +100,7 @@ func _build(k: String, d: Dictionary) -> Node3D:
 	if d.surf.size():
 		var mi = MeshInstance3D.new()
 		mi.name = "Static"
-		mi.mesh = _mesh(d.surf)
+		mi.mesh = _mesh(d.surf, k)
 		root.add_child(mi)
 		mi.owner = root
 	var i = 0

@@ -45,7 +45,7 @@ func buyOrgan(id) -> void:
 	if not t or p.get("organ"): return
 	if S.money < ORGAN_PRICE:
 		msg("Не хватает денег на орган"); return
-	S.money -= ORGAN_PRICE
+	cash("service", -ORGAN_PRICE)
 	v12Init()
 	S.organs.append({"type": t, "q": .72, "until": S.day + ORGAN_LIFE, "from": "банк"})
 	msg("📦 Куплен орган «" + ORG[t][1] + "» в банке органов −$" + str(ORGAN_PRICE))
@@ -102,68 +102,23 @@ func cureChance(p, s = null) -> float:
 		if s and p.state == "treat": p.organUsed = true
 	return c
 
-func updStaff(s, dt: float) -> void:
-	match s.state:
-		"fetch":
-			var p = pat_by_id(s.get("body"))
-			if p == null:
-				s.state = "idle"; s.body = null; return
-			if move(s, dt, 3):
-				s.state = "pick"; s.pt = 0.0
-			return
-		"pick":
-			var p = pat_by_id(s.get("body"))
-			if p == null:
-				s.state = "idle"; s.body = null; return
-			s.pt += dt
-			if s.pt > 1.2:
-				p.body = "carry"
-				var r = room_by_id(s.room)
-				if r == null:
-					p.body = null; p.t = 0.0; s.state = "idle"; return
-				var q = spotStaff(r)
-				goTo(s, q.x, q.y)
-				s.state = "carry"
-			return
-		"carry":
-			var p = pat_by_id(s.get("body"))
-			if p == null:
-				s.state = "idle"; return
-			var done = move(s, dt, 2.6)
-			p.x = s.x; p.y = s.y; p.dir = s.dir
-			if done:
-				v12Init()
-				S.pats.erase(p)
-				S.morgue.append({"name": p.name, "day": S.day})
-				S.rep = minf(1000, S.rep + 8)
-				s.body = null
-				var txt = "⚰ " + p.name + " доставлен(а) в морг (репутация −7 вместо −15)"
-				if rand() < .6:
-					var ks = ORG.keys()
-					var n = ri(1, 2)
-					var got = ""
-					for i in n:
-						var t = pick(ks)
-						S.organs.append({"type": t, "q": round(rnd(.6, .97) * 100) / 100.0, "until": S.day + ORGAN_LIFE, "from": p.name})
-						got += ORG[t][0]
-					txt += ". Донор согласен: " + got
-				msg(txt)
-				s.state = "goto"
-			return
-	if s.state == "work" and (s.type == "orderly" or s.type == "doctor"):
-		var r = room_by_id(s.room)
-		if r and r.type == "morgue" and morgueFree() > 0:
-			var p = null
-			for x in S.pats:
-				if x.state == "dead" and x.get("body") == "wait": p = x; break
-			if p:
-				if s.vs:
-					if s.vs.ph == "sat":
-						leaveSeat(s); return
-					clearSeat(s)
-				if goTo(s, round(p.x), round(p.y)):
-					p.body = "fetch"; s.body = p.id; s.state = "fetch"; return
-	super.updStaff(s, dt)
+func store_in_morgue(p: Dictionary) -> void:
+	v12Init()
+	S.pats.erase(p)
+	S.morgue.append({"name": p.name, "day": S.day})
+	change_reputation(8, "mortuary")
+	var detail := "⚰ %s доставлен(а) в морг." % p.name
+	var pathology = first_room("morgue_pathology")
+	var chance := .72 if pathology and staffReady(pathology) else .6
+	if rand() < chance:
+		var kinds := ORG.keys()
+		var donated := ""
+		for i in ri(1, 2):
+			var type = pick(kinds)
+			S.organs.append({"type": type, "q": round(rnd(.6, .97) * 100) / 100.0, "until": S.day + ORGAN_LIFE, "from": p.name})
+			donated += ORG[type][0]
+		detail += " Донор согласен: " + donated
+	msg(detail)
 
 func v12Day() -> void:
 	v12Init()

@@ -48,4 +48,4 @@ func after_build(r) -> void:
 
 func r_dur(p) -> float:
 	var r = room_by_id(p.room)
-	return super.r_dur(p) / v24Spd(rCap(r))
+	return super.r_dur(p) / (v24Spd(rCap(r)) * RoomAddons.speed_mul(self, r) * float(TeamCohesion.synergy_for_room(self, r).speed_mul))

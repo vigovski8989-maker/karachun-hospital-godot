@@ -3,8 +3,16 @@ class_name Sim17
 extends Sim12
 
 const COMP := {"doctor": ["nurse", "receptionist"], "nurse": ["receptionist"], "receptionist": [], "orderly": [], "handyman": []}
-const SPEC := {"surgeon": {"n": "Хирург", "rooms": ["surgery", "transplant", "cardio"]}, "psych": {"n": "Психиатр", "rooms": ["psych", "electro", "reboot"]}, "diagn": {"n": "Диагност", "rooms": ["gp", "paygp", "diag", "xray"]}}
-const COURSE := {"doctor": [2500, 6, 12], "nurse": [1500, 5, 12], "receptionist": [800, 4, 15], "orderly": [800, 4, 15], "handyman": [800, 4, 15]}
+const SPEC := {
+	"surgeon": {"n": "Хирург", "role": "doctor", "skill": 50, "rooms": ["surgery", "transplant", "cardio", "trauma", "neurosurgery", "theatre_doctor"]},
+	"psych": {"n": "Психиатр", "role": "doctor", "skill": 42, "rooms": ["psych", "electro", "reboot", "acoustics"]},
+	"diagn": {"n": "Диагност", "role": "doctor", "skill": 40, "rooms": ["gp", "paygp", "diag", "xray", "intake_doctor"]},
+	"pathology": {"n": "Патологоанатом", "role": "doctor", "skill": 45, "rooms": ["research", "morgue_pathology"]},
+	"scrub": {"n": "Операционная медсестра", "role": "nurse", "skill": 45, "rooms": ["theatre_nurse", "theatre_assistant"]},
+	"critical": {"n": "Медсестра интенсивной терапии", "role": "nurse", "skill": 43, "rooms": ["icu", "intake", "ward", "epidemiology"]},
+	"medication": {"n": "Медсестра процедурного кабинета", "role": "nurse", "skill": 38, "rooms": ["pharmacy", "lab", "colors", "sync"]},
+}
+const COURSE := {"doctor": [2500, 6, 12], "nurse": [1500, 5, 12], "receptionist": [800, 4, 15], "dispatcher": [1050, 4, 12], "orderly": [800, 4, 15], "handyman": [800, 4, 15]}
 const RIVALS := ["Клиника «Добрый Пульс»", "Госпиталь им. Пилюлькина", "«Зелёная Таблетка»", "Медцентр «Сто Лет»", "Лечебница «Бодрячок»", "Клиника «Тише Едешь»", "«Белый Халат и Ко»", "Санаторий «Сопелька»"]
 const RANK_MUL := [1.15, 1.07, 1, 0.95, 0.9]
 const PAY_FEE := 300
@@ -30,17 +38,30 @@ func v17Init() -> void:
 
 func canCover(s, t) -> bool:
 	var need = drm(t).get("staff")
+	var profile: Dictionary = SPEC.get(s.get("spec", ""), {})
+	if not profile.is_empty() and t not in profile.rooms: return false
 	return need != null and need != "" and (need == s.type or COMP.get(s.type, []).has(need)) and not isNoCover(t)
+
+func can_work_post(s: Dictionary, post: Dictionary, role := "") -> bool:
+	if not super.can_work_post(s, post, role): return false
+	# A later specialization preserves a nurse's basic pharmacy qualification.
+	if post.type == "pharmacy": return true
+	var profile: Dictionary = SPEC.get(s.get("spec", ""), {})
+	if post.type in ["chief", "intake_doctor"] and profile.get("role", "") == "doctor": return post.type == "chief" or "gp" in profile.rooms
+	if post.type == "morgue_pathology": return s.get("spec") == "pathology"
+	return profile.is_empty() or post.type in profile.rooms
 
 func handOver(s, r) -> void:
 	if r == null or r.type == "chief": return
+	var reserve: Array = S.get("reserve_team", {}).values()
 	for o in S.staff:
-		if o != s and o.room == null and o.state == "idle" and not o.get("vs") and canCover(o, r.type):
+		if o != s and o.id not in reserve and o.room == null and o.state == "idle" and not o.get("vs") and canCover(o, r.type) and not s.get("fixed_post"):
 			r.staff = null; s.room = null
 			return
 
 func releaseCover(s, r) -> void:
 	clearSeat(s)
+	s.erase("fixed_post")
 	s.room = null; s.cover = false; s.state = "idle"; s.path = []
 	if r and r.staff == s.id: r.staff = null
 
@@ -49,11 +70,11 @@ func updStaff(s, dt: float) -> void:
 	if s.state == "read":
 		v17Read(s, dt); return
 	if s.state == "idle" and s.room == null and not s.get("vs") and s.type != "handyman":
-		var own = S.rooms.any(func(r): return drm(r.type).get("staff") == s.type and r.staff == null and not (r.type == "research" and resDone()))
+		var own = S.rooms.any(func(r): return can_work_post(s, r) and r.staff == null and not (r.type == "research" and resDone()))
 		if not own:
 			var cov = null
 			for r in S.rooms:
-				if drm(r.type).get("staff") == s.type and r.staff != null and r.busy == null:
+				if can_work_post(s, r) and r.staff != null and r.busy == null:
 					var o = staff_by_id(r.staff)
 					if o and o.get("cover") and o.state == "work" and o.type != s.type:
 						cov = r; break
@@ -62,7 +83,7 @@ func updStaff(s, dt: float) -> void:
 				releaseCover(o, cov)
 				msg("🔄 " + s.name + " сменяет " + o.name + " в «" + drm(cov.type).name + "»")
 			else:
-				var c = S.rooms.filter(func(r): return r.staff == null and canCover(s, r.type) and drm(r.type).get("staff") != s.type and (r.queue.size() > 0 or drm(r.type).get("staff") == "receptionist"))
+				var c = S.rooms.filter(func(r): return not r.get("bed_parent") and r.staff == null and canCover(s, r.type) and drm(r.type).get("staff") != s.type and (r.queue.size() > 0 or drm(r.type).get("staff") == "receptionist"))
 				if c.size():
 					c.sort_custom(func(a, b): return a.queue.size() > b.queue.size())
 					var r = c[0]
@@ -94,11 +115,12 @@ func updStaff(s, dt: float) -> void:
 
 func gainXp(s, v: float) -> void:
 	if s.skill >= 100: return
-	v *= 1 + chiefK() * 0.5
+	v *= (1 + chiefK() * 0.5) * TycoonSystems.staff_xp_mul(s)
 	s.xp = gnum(s, "xp", 0.0) + v
 	while s.xp >= 1 and s.skill < 100:
 		s.xp -= 1
 		s.skill += 1
+		StaffProfiles.sync_stats(s)
 		if int(s.skill) % 10 == 0: msg("📈 " + s.name + ": навык " + str(s.skill))
 
 func libSpot(lib, me) -> Variant:
@@ -130,7 +152,7 @@ func v17Read(s, dt: float) -> void:
 	gainXp(s, dt * 0.12)
 	S.v17.read += dt
 	s.fat = maxf(0, s.fat - dt * 2)
-	var need = S.rooms.any(func(r): return r.staff == null and canCover(s, r.type) and (drm(r.type).get("staff") == s.type or r.queue.size() > 0))
+	var need = S.rooms.any(func(r): return not r.get("bed_parent") and r.staff == null and canCover(s, r.type) and (drm(r.type).get("staff") == s.type or r.queue.size() > 0))
 	if need or s.rd.t > DAY * 2:
 		if s.vs and s.vs.ph == "sat":
 			leaveSeat(s); return
@@ -142,54 +164,68 @@ func sendCourse(id, spec = null) -> bool:
 	v17Init()
 	var s = staff_by_id(id)
 	if s == null: return false
+	if staff_engaged(s) or s.state in ["class_study", "mentor_study"]:
+		msg("Сначала завершите текущую работу сотрудника.")
+		return false
 	var c = COURSE[s.type]
-	if S.money < c[0]:
+	var enrollment := course_price(s, spec)
+	if enrollment < 0:
+		msg("Этот курс пока недоступен сотруднику.")
+		return false
+	if S.money < enrollment:
 		msg("Недостаточно денег на курсы"); return false
-	S.money -= c[0]
+	cash("courses", -enrollment)
 	var r = room_by_id(s.room)
 	if r and r.staff == s.id: r.staff = null
 	clearSeat(s)
 	s.room = null; s.cover = false; s.rd = null; s.state = "idle"; s.path = []
 	S.staff.erase(s)
-	S.away.append({"s": s, "back": S.day + c[1], "gain": c[2], "spec": spec})
+	var days := int(c[1]) + (3 if spec else 0)
+	var gain := mini(100 - int(s.skill), maxi(4, int(c[2]) - int(s.skill) / 20))
+	S.away.append({"s": s, "back": S.day + days, "gain": gain, "spec": spec})
 	S.v17.courses += 1
-	msg("🎓 " + s.name + " уехал(а) на курсы" + ((" «" + SPEC[spec].n + "»") if spec else "") + " на " + str(c[1]) + " дн. (−$" + str(c[0]) + ")")
+	msg("🎓 " + s.name + " " + StaffProfiles.verb(s, "уехал", "уехала") + " на курсы" + ((" «" + SPEC[spec].n + "»") if spec else "") + " на " + str(days) + " дн. (−$" + str(enrollment) + ")")
 	snd("cash")
 	return true
 
+func course_price(s: Dictionary, spec = null) -> int:
+	if spec == null: return int(COURSE[s.type][0]) if s.skill < 100 else -1
+	var profile: Dictionary = SPEC.get(spec, {})
+	if profile.is_empty() or profile.role != s.type or s.get("spec") == spec or s.skill < profile.skill: return -1
+	return int(COURSE[s.type][0]) * 2
+
 func specCourse(id, k) -> void:
-	var c = COURSE.doctor
-	if S.money < c[0] * 2:
-		msg("Недостаточно денег"); return
-	S.money -= c[0]
 	sendCourse(id, k)
-	var a = S.away.back() if S.away.size() else null
-	if a and a.s.id == id: a.back += 3
 
 func courseBack() -> void:
 	for a in S.away.duplicate():
 		if S.day >= a.back:
 			var s = a.s
 			s.skill = mini(100, int(s.skill) + int(a.gain))
+			StaffProfiles.sync_stats(s)
 			if a.spec: s.spec = a.spec
 			s.x = float(S.ent.x); s.y = float(S.ent.y)
 			s.path = []; s.state = "idle"; s.room = null; s.fat = 0.0; s.vs = null
 			S.staff.append(s)
 			S.away.erase(a)
-			msg("🎓 " + s.name + " вернулся(лась) с курсов: навык " + str(s.skill) + ((", специализация «" + SPEC[a.spec].n + "»") if a.spec else ""))
+			msg("🎓 " + s.name + " " + StaffProfiles.verb(s, "вернулся", "вернулась") + " с курсов: навык " + str(s.skill) + ((", специализация «" + SPEC[a.spec].n + "»") if a.spec else ""))
 
 func cureChance(p, s = null) -> float:
 	var c = super.cureChance(p, s)
 	var dz = D.dis[p.dis]
 	if s and s.get("spec") and SPEC[s.spec].rooms.has(dz.cure): c += 0.08
 	if p.get("prem"): c += 0.06
+	var rm = room_by_id(p.get("room"))
+	if rm == null and s != null: rm = room_by_id(s.get("room"))
+	if rm == null: rm = first_room(dz.cure)
+	c += TycoonSystems.room_cure_bonus(rm, s)
 	return maxf(.05, minf(.98, c))
 
 func appointChief(id) -> void:
 	var r = chiefRoom()
 	if r == null: return
 	var s = staff_by_id(id)
-	if s == null: return
+	if s == null or s.type not in ["doctor", "nurse"] or staff_engaged(s): return
 	var old = chiefOf()
 	if old:
 		clearSeat(old); old.room = null; old.state = "idle"; old.path = []
@@ -201,7 +237,7 @@ func appointChief(id) -> void:
 	var p = spotStaff(r)
 	goTo(s, p.x, p.y)
 	s.state = "goto"
-	msg("👔 " + s.name + " назначен(а) главврачом")
+	msg("👔 " + s.name + " " + StaffProfiles.verb(s, "назначен", "назначена") + " главврачом")
 	snd("win")
 
 func dismissChief() -> void:
@@ -256,8 +292,9 @@ func finish(p, r, s) -> void:
 		if not p.known and p.cert >= 0.8:
 			p.known = true; p.need = D.dis[p.dis].cure; lowChanceCheck(p)
 		if p.need == "gp": p.need = "paygp"
-		S.money += PAY_FEE; S.earn += PAY_FEE
-		S.v17.pay = gnum(S.v17, "pay", 0) + PAY_FEE
+		var pfee := roundi(float(PAY_FEE) * TycoonSystems.room_fee_mul(self, r))
+		cash("patients", pfee); S.earn += pfee
+		S.v17.pay = gnum(S.v17, "pay", 0) + pfee
 		S.rep = minf(1000, S.rep + 0.5)
 		return
 	var wasRec: bool = p.need == "reception"
@@ -268,13 +305,13 @@ func finish(p, r, s) -> void:
 func payRotate() -> void:
 	for pr in S.rooms.filter(func(r): return r.type == "paygp" and r.staff != null and r.busy == null):
 		var cur = staff_by_id(pr.staff)
-		if cur == null or cur.state != "work": continue
+		if cur == null or cur.state != "work" or cur.get("fixed_post"): continue
 		var best = null
 		var bestr = null
 		for b in S.staff:
-			if b.type == "doctor" and b.state == "work" and b.room != null and not b.get("cover") and b.skill > cur.skill + 5:
+			if b.type == "doctor" and b.state == "work" and b.room != null and not b.get("cover") and not b.get("fixed_post") and not staff_engaged(b) and can_work_post(b, pr) and b.skill > cur.skill + 5:
 				var br = room_by_id(b.room)
-				if br and br.busy == null and not ["chief", "research", "paygp"].has(br.type) and (best == null or b.skill > best.skill):
+				if br and can_work_post(cur, br) and not ["chief", "research", "paygp"].has(br.type) and (best == null or b.skill > best.skill):
 					best = b; bestr = br
 		if best:
 			clearSeat(best); clearSeat(cur)
@@ -300,7 +337,7 @@ func onDay() -> void:
 			var tot = 0.0
 			for s in S.staff: tot += s.salary
 			var sv = int(round(tot * 0.08 * k))
-			S.money += sv
+			cash("salary", sv)
 			msg("👔 Главврач сэкономил на управлении: +$" + str(sv))
 		if L().get("locked"): S.rp += 0.6 * k * DAY / 8.0
 	if S.day % 10 == 5:

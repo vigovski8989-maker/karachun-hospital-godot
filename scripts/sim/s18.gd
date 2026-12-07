@@ -28,8 +28,8 @@ func patRate(p, c, dt) -> float:
 		p.drank = true
 		p.pat = minf(100, p.pat + 15)
 		p.thought = "🥤"
-		S.money += 15; S.earn += 15
-	return 0.35 * f.c * f.q * f.t * f.soda * f.rk
+		cash("sales", 15); S.earn += 15
+	return 0.35 * f.c * f.q * f.t * f.soda * f.rk * TycoonSystems.patience_policy_mul(self, room_by_id(p.room))
 
 func patLeave(p) -> void:
 	v18Init()
@@ -37,8 +37,10 @@ func patLeave(p) -> void:
 	S.v18.left += 1
 	S.v18.lost += fee
 	p.angry = true
-	msg("😠 " + p.name + " ушёл(ла), не дождавшись — упущено $" + str(fee) + ", репутация −3")
-	leave(p, "😠", 3)
+	TycoonSystems.on_patient_lost_or_left(self, p, false)
+	var rep_hit := 5 if TycoonSystems.price_mul(self) > 1.35 else 3
+	msg("😠 " + p.name + " ушёл(ла), не дождавшись — упущено $" + str(fee) + ", репутация −" + str(rep_hit))
+	leave(p, "😠", rep_hit)
 	snd("bad")
 
 func v18Rebalance() -> void:

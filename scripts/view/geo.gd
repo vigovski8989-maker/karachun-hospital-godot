@@ -15,7 +15,7 @@ static func _axis_coords(h: float, r: float, seg: int) -> PackedFloat32Array:
 	return c
 
 ## Rounded box centred at origin, size s, edge radius r.
-static func rbox(s: Vector3, r: float = 0.03, seg: int = 3) -> ArrayMesh:
+static func rbox(s: Vector3, r: float = 0.03, seg: int = 1) -> ArrayMesh:
 	var h = s * 0.5
 	r = min(r, min(h.x, min(h.y, h.z)) * 0.98)
 	var cx = _axis_coords(h.x, r, seg)
@@ -88,30 +88,51 @@ static func mi(parent: Node3D, mesh: Mesh, m: Material, pos: Vector3, rot_y: flo
 	return n
 
 static var _rb_cache := {}
+static var _pbox_cache := {}
+static var _cyl_cache := {}
+static var _sph_cache := {}
+static var _quad_cache := {}
+
 static func box(parent: Node3D, size: Vector3, m: Material, pos: Vector3, r: float = 0.025, rot_y: float = 0.0) -> MeshInstance3D:
 	var key = "%.3f,%.3f,%.3f,%.3f" % [size.x, size.y, size.z, r]
 	if not _rb_cache.has(key): _rb_cache[key] = rbox(size, r)
 	return mi(parent, _rb_cache[key], m, pos, rot_y)
 
-static func cyl(parent: Node3D, rad_top: float, rad_bot: float, h: float, m: Material, pos: Vector3, seg: int = 20) -> MeshInstance3D:
-	var c = CylinderMesh.new()
-	c.top_radius = rad_top; c.bottom_radius = rad_bot; c.height = h; c.radial_segments = seg; c.rings = 1
-	return mi(parent, c, m, pos)
+static func plain_box(parent: Node3D, size: Vector3, m: Material, pos: Vector3, rot_y: float = 0.0, shadow: bool = true) -> MeshInstance3D:
+	var key := "%.3f,%.3f,%.3f" % [size.x, size.y, size.z]
+	if not _pbox_cache.has(key):
+		var bm := BoxMesh.new()
+		bm.size = size
+		_pbox_cache[key] = bm
+	return mi(parent, _pbox_cache[key], m, pos, rot_y, shadow)
 
-static func sphere(parent: Node3D, rad: float, m: Material, pos: Vector3, sy: float = 1.0) -> MeshInstance3D:
-	var s = SphereMesh.new()
-	s.radius = rad; s.height = rad * 2.0 * sy; s.radial_segments = 20; s.rings = 10
-	return mi(parent, s, m, pos)
+static func cyl(parent: Node3D, rad_top: float, rad_bot: float, h: float, m: Material, pos: Vector3, seg: int = 12) -> MeshInstance3D:
+	var key := "%.3f,%.3f,%.3f,%d" % [rad_top, rad_bot, h, seg]
+	if not _cyl_cache.has(key):
+		var c := CylinderMesh.new()
+		c.top_radius = rad_top; c.bottom_radius = rad_bot; c.height = h; c.radial_segments = seg; c.rings = 1
+		_cyl_cache[key] = c
+	return mi(parent, _cyl_cache[key], m, pos)
+
+static func sphere(parent: Node3D, rad: float, m: Material, pos: Vector3, sy: float = 1.0, seg: int = 12, rings: int = 6) -> MeshInstance3D:
+	var key := "%.3f,%.3f,%d,%d" % [rad, sy, seg, rings]
+	if not _sph_cache.has(key):
+		var s := SphereMesh.new()
+		s.radius = rad; s.height = rad * 2.0 * sy; s.radial_segments = seg; s.rings = rings
+		_sph_cache[key] = s
+	return mi(parent, _sph_cache[key], m, pos)
 
 ## Flat textured quad (poster / sign), facing +Z of its local frame, uv rect into atlas.
 static func quad(parent: Node3D, size: Vector2, m: Material, pos: Vector3, rot_y: float, uv_rect: Rect2 = Rect2(0, 0, 1, 1)) -> MeshInstance3D:
-	var st = SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var hx = size.x * 0.5; var hy := size.y * 0.5
-	var p = [Vector3(-hx, -hy, 0), Vector3(hx, -hy, 0), Vector3(hx, hy, 0), Vector3(-hx, hy, 0)]
-	var u = [Vector2(uv_rect.position.x, uv_rect.end.y), Vector2(uv_rect.end.x, uv_rect.end.y), Vector2(uv_rect.end.x, uv_rect.position.y), uv_rect.position]
-	for i in [0, 2, 1, 0, 3, 2]:
-		st.set_normal(Vector3(0, 0, 1)); st.set_uv(u[i]); st.add_vertex(p[i])
-	st.generate_tangents()
-	var n = mi(parent, st.commit(), m, pos, rot_y, false)
-	return n
+	var key := "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f" % [size.x, size.y, uv_rect.position.x, uv_rect.position.y, uv_rect.size.x, uv_rect.size.y]
+	if not _quad_cache.has(key):
+		var st = SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var hx = size.x * 0.5; var hy := size.y * 0.5
+		var p = [Vector3(-hx, -hy, 0), Vector3(hx, -hy, 0), Vector3(hx, hy, 0), Vector3(-hx, hy, 0)]
+		var u = [Vector2(uv_rect.position.x, uv_rect.end.y), Vector2(uv_rect.end.x, uv_rect.end.y), Vector2(uv_rect.end.x, uv_rect.position.y), uv_rect.position]
+		for i in [0, 2, 1, 0, 3, 2]:
+			st.set_normal(Vector3(0, 0, 1)); st.set_uv(u[i]); st.add_vertex(p[i])
+		st.generate_tangents()
+		_quad_cache[key] = st.commit()
+	return mi(parent, _quad_cache[key], m, pos, rot_y, false)

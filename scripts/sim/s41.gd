@@ -2,17 +2,20 @@
 class_name Sim41
 extends Sim25
 
-const V41F := [[1, 0], [0, 1], [-1, 0], [0, -1]]
 const V41RN := ["→ вправо", "↓ вниз", "← влево", "↑ вверх"]
 
-func v41Sub(s) -> Variant:
+func v41Sub(s, post = null) -> Variant:
 	for o in S.staff:
+		if post and not can_work_post(o, post): continue
 		if not is_same(o, s) and o.type == s.type and o.room == null and o.state == "idle" and not o.get("vs") and not o.get("goRest"):
 			return o
 	return null
 
 func v41Relieve(s, r) -> bool:
-	var sub = v41Sub(s)
+	if s.get("fixed_post") or staff_engaged(s): return false
+	var parent = room_by_id(r.get("par"))
+	if r.get("quiet_breaks") or (parent and parent.get("quiet_breaks")): return false
+	var sub = v41Sub(s, r)
 	if sub == null: return false
 	r.staff = sub.id
 	sub.room = r.id
@@ -70,7 +73,7 @@ func v41AutoDir(type, x, y) -> Variant:
 	for d in [1, 3, 0, 2]:
 		if not v41Fits(type, x, y, d): continue
 		var fp = fpDir(type, d)
-		var f = V41F[d]
+		var f = FACING[d]
 		var back = 0
 		var front = 0
 		var tl = tilesOf(x, y, fp)
@@ -105,7 +108,7 @@ func placeItem(type: String, x: int, y: int, rot = null) -> Variant:
 	if not paths_ok():
 		S.items.pop_back(); invBlk()
 		msg("Это перекроет проход"); snd("bad"); return null
-	S.money -= d0.cost
+	cash("building", -d0.cost)
 	snd("build")
 	return it
 
@@ -114,18 +117,3 @@ func v41Rot() -> void:
 	ui.v41rot = 1 if r == null else (0 if r == 1 else (3 if r == 0 else (2 if r == 3 else null)))
 func v41RotLbl() -> String:
 	return "🔄 Поворот: " + ("авто" if ui.get("v41rot") == null else V41RN[ui.v41rot])
-
-func waitSpot(r, p) -> Dictionary:
-	var s = super.waitSpot(r, p)
-	if s.get("bench"):
-		var b = null
-		for i in S.items:
-			if i.type == "bench" and i.get("occ") != null and i.occ.has(p.id): b = i; break
-		if b and b.get("dir") != null:
-			var k: int = s.slot
-			if b.dir == 0 or b.dir == 2:
-				s.x = b.x; s.y = b.y + k
-			else:
-				s.x = b.x + k; s.y = b.y
-			s.dir = b.dir
-	return s

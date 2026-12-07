@@ -30,7 +30,7 @@ func v42FreeNear(x, y, r) -> Variant:
 
 func v42OwnFree(s) -> Variant:
 	for r in S.rooms:
-		if D.rooms.has(r.type) and drm(r.type).get("staff") == s.type and r.staff == null and not (r.type == "research" and resDone()): return r
+		if D.rooms.has(r.type) and can_work_post(s, r) and r.staff == null and not (r.type == "research" and resDone()): return r
 	return null
 
 # wrap 1 (innermost of v42): staff left standing "in the sofa" walk to a free tile
@@ -98,9 +98,9 @@ func v42FindJob(s) -> Variant:
 		var d: float = hyp(x - s.x, y - s.y) - w
 		if d < acc.bd:
 			acc.bd = d; acc.best = {"k": k, "o": o, "x": x, "y": y}
-	for l in S.litter: c.call(int(round(l.x)), int(round(l.y)), "clean", l, 6.0 if l.get("v") else 0.0)
+	for l in S.litter: c.call(int(round(l.x)), int(round(l.y)), "clean", l, 7.0 * (Sim.Hygiene.litter_weight(l) - 1.0))
 	for r in S.rooms:
-		if r.type == "toilet" and r.get("dirty"):
+		if r.type == "toilet" and r.get("dirty") and r.busy == null:
 			var wq = wcCleanSpot(r)
 			if wq: c.call(wq.x, wq.y, "wc", r, 15.0)
 	for it in S.items:
@@ -145,14 +145,14 @@ func updStaff(s, dt: float) -> void:
 		s.mop = s.state == "do" and s.get("task") and (s.task.k == "clean" or s.task.k == "wc")
 		if s.state == "goto" and s.get("task") and s.task.k == "clean" and not litter_has(s.task.o):
 			s.task = null; s.state = "idle"; s.path = []
-		if s.get("task") and s.task.k == "wc" and not s.task.o.get("dirty") and s.state != "idle":
+		if s.get("task") and s.task.k == "wc" and (not s.task.o.get("dirty") or s.task.o.busy != null) and s.state != "idle":
 			s.task = null; s.state = "idle"; s.path = []; s.mop = false
 		return
 	if s.type != "orderly":
 		_v42w2(s, dt); return
 	if s.get("cl"):
 		var j = s.cl
-		var gone: bool = (not litter_has(j.o)) if j.k == "clean" else ((not j.o.get("dirty")) if j.k == "wc" else (not items_has(j.o)))
+		var gone: bool = (not litter_has(j.o)) if j.k == "clean" else ((not j.o.get("dirty") or j.o.busy != null) if j.k == "wc" else (not items_has(j.o)))
 		if gone:
 			s.cl = null; s.task = null; s.mop = false; s.path = []; s.state = "idle"
 			v42Back(s); return
@@ -166,7 +166,7 @@ func updStaff(s, dt: float) -> void:
 		j.t -= dt * eff(s)
 		if j.t <= 0:
 			if j.k == "clean": litter_remove(j.o)
-			elif j.k == "wc": j.o.dirty = false
+			elif j.k == "wc": Sim.Hygiene.clean_toilet(j.o)
 			elif j.k == "bin": j.o.fill = 0
 			else: j.o.water = 100.0
 			S.v42cl = gnum(S, "v42cl", 0) + 1
@@ -205,16 +205,10 @@ func v42Back(s) -> void:
 
 func updPatient(p, dt: float) -> void:
 	super.updPatient(p, dt)
-	if p.state == "dead" or p.get("healed"): return
-	var x = int(round(p.x))
-	var y = int(round(p.y))
-	if roomAt(x, y): return
-	if rand() < dt * 0.004:
-		for i in S.items:
-			if i.type == "bin" and absf(i.x - p.x) + absf(i.y - p.y) < 4:
-				i.fill = minf(100, gnum(i, "fill", 0) + 12); break
-	if (p.state == "queue" or p.state == "wait" or p.state == "sit") and rand() < dt * 0.0012 and p.health < 70:
-		S.litter.append({"x": p.x + rnd(-.3, .3), "y": p.y + rnd(-.3, .3), "v": 1})
+	if p.state == "dead" or p.get("healed") or roomAt(roundi(p.x), roundi(p.y)): return
+	if rand() < dt * .004: Sim.Hygiene.use_bin(self, p, 12.0)
+	if p.state in ["queue", "wait", "sit"] and rand() < dt * .0012 and p.health < 70.0:
+		Sim.Hygiene.spill(self, p, 1)
 
 # item ghost check (green/red outline)
 func v42ItemCheck(type: String, x: int, y: int, rot = null) -> Dictionary:

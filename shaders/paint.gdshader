@@ -1,6 +1,6 @@
 shader_type spatial;
 // Soft wall paint with subtle roller texture (world-space).
-uniform vec3 col : source_color = vec3(0.93, 0.92, 0.88);
+uniform vec3 col : source_color = vec3(0.88, 0.82, 0.72);
 uniform float rough = 0.85;
 varying vec3 wp;
 float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }

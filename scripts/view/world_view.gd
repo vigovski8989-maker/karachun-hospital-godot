@@ -3,6 +3,9 @@
 class_name WorldView
 extends Node3D
 
+const AmbulanceView = preload("res://scripts/view/ambulance_view.gd")
+const StreetLifeView = preload("res://scripts/view/street_life.gd")
+
 const WALL_H := 2.3
 const WALL_LOW := 0.38
 const WALL_T := 0.22
@@ -10,10 +13,13 @@ const WALL_T := 0.22
 var sim
 var static_root: Node3D
 var dyn_root: Node3D
+var geometry_root: Node3D
+var fixtures_root: Node3D
 var chars_root: Node3D
 var doors = {}          # room id -> {leaf: Node3D, side}
 var puppets = {}        # entity id -> CharPuppet
 var sig = ""
+var _structure_sig := ""
 var mats = {}
 var litter_mm: MultiMeshInstance3D
 var vomit_mm: MultiMeshInstance3D
@@ -25,32 +31,85 @@ var paper_mm: MultiMeshInstance3D
 var _lit_seen = {}
 var _lit_init = false
 var _lit_sig = ""
+var _was_mopping := false
+var _lit_pushed := {}
+var _lit_spin := {}
 var _fx = []
 var cam: Camera3D
 var labels = {}
 var machine_fx = {}
 var wb: WorldBuild
+const RoomStage = preload("res://scripts/view/room_stage_fx.gd")
+var _room_fx_pending := {}
+var _room_fx := {}
+var _lamp_budget := 0
+var _lamp_focus := Vector3.INF
+var _lamp_zoom := 0.0
+var ambulance_view: Node3D
+var street_life: Node3D
+var patient_marker: MeshInstance3D
+var door_marker: MeshInstance3D
+var claw_marker: MeshInstance3D
+var claw_id := -1
+var claw_pos := Vector3.INF
+var marked_patient := -1
+var marked_room := -1
+var marker_until := 0
+var heatmap_mode := ""
+var heatmap_mm: MultiMeshInstance3D
+var _heat_t := 0.0
+var _wear_t := 0.0
+var wear_beacons := {}
+var repair_nodes := {}
+var ruin_nodes := {}
+var ghost_nodes := {}
+var tryst_node: Node3D
+var projectiles: Array = []
+static var _wear_mesh: SphereMesh
+static var _wear_smoke_mat: StandardMaterial3D
+static var _wear_spark_mat: StandardMaterial3D
+static var _ghost_body_mesh: SphereMesh
+static var _ghost_tail_mesh: CylinderMesh
+static var _ghost_eye_mesh: SphereMesh
+static var _ghost_mat: StandardMaterial3D
+static var _ghost_eye_mat: StandardMaterial3D
 
 func _ready() -> void:
 	static_root = Node3D.new(); static_root.name = "Static"; add_child(static_root)
 	dyn_root = Node3D.new(); dyn_root.name = "Dyn"; add_child(dyn_root)
+	geometry_root = Node3D.new(); geometry_root.name = "Geometry"; static_root.add_child(geometry_root)
+	fixtures_root = Node3D.new(); fixtures_root.name = "Fixtures"; dyn_root.add_child(fixtures_root)
 	chars_root = Node3D.new(); chars_root.name = "Chars"; add_child(chars_root)
+	ambulance_view = AmbulanceView.new()
+	add_child(ambulance_view)
+	street_life = StreetLifeView.new()
+	add_child(street_life)
+	patient_marker = _make_marker(.27, .37, Color("#7fe6ff"))
+	door_marker = _make_marker(.37, .50, Color("#ffd46e"))
+	claw_marker = _make_marker(.34, .48, Color("#52f2cf"))
 	_mats()
 	# 0.9.9: litter is a mix of sweet wrappers, paper cups and crumpled paper; vomit is a wet splat with chunks
 	litter_mm = _mk_mm(Color.WHITE, Vector3(0.13, 0.008, 0.09), true)
 	var cm = CylinderMesh.new(); cm.top_radius = 0.038; cm.bottom_radius = 0.03; cm.height = 0.1; cm.radial_segments = 10; cm.rings = 1
-	cup_mm = _mk_mm(Color(0.95, 0.95, 0.93), Vector3.ONE, false, cm)
+	cup_mm = _mk_mm(Color("#dfd0b8"), Vector3.ONE, false, cm)
 	var sm = SphereMesh.new(); sm.radius = 0.045; sm.height = 0.07; sm.radial_segments = 7; sm.rings = 4
-	paper_mm = _mk_mm(Color(0.9, 0.9, 0.86), Vector3.ONE, false, sm)
-	var vm = CylinderMesh.new(); vm.top_radius = 0.19; vm.bottom_radius = 0.2; vm.height = 0.01; vm.radial_segments = 14; vm.rings = 1
+	paper_mm = _mk_mm(Color("#d8c7ad"), Vector3.ONE, false, sm)
+	var vm = CylinderMesh.new(); vm.top_radius = 0.19; vm.bottom_radius = 0.2; vm.height = 0.005; vm.radial_segments = 14; vm.rings = 1
 	vomit_mm = _mk_mm(Color(0.5, 0.5, 0.2), Vector3.ONE, false, vm)
 	vomit_mm.material_override.roughness = 0.15
-	var bm2 = SphereMesh.new(); bm2.radius = 0.06; bm2.height = 0.03; bm2.radial_segments = 8; bm2.rings = 3
+	var bm2 = SphereMesh.new(); bm2.radius = 0.055; bm2.height = 0.022; bm2.radial_segments = 8; bm2.rings = 3
 	vomit2_mm = _mk_mm(Color(0.58, 0.44, 0.2), Vector3.ONE, false, bm2)
 	vomit2_mm.material_override.roughness = 0.2
-	var pm = CylinderMesh.new(); pm.top_radius = 0.17; pm.bottom_radius = 0.18; pm.height = 0.012; pm.radial_segments = 12; pm.rings = 1
+	var pm = CylinderMesh.new(); pm.top_radius = 0.17; pm.bottom_radius = 0.18; pm.height = 0.005; pm.radial_segments = 12; pm.rings = 1
 	poo_mm = _mk_mm(Color(0.36, 0.22, 0.1), Vector3.ONE, false, pm)
 	poo_mm.material_override.roughness = 0.25
+	var hm_plane := PlaneMesh.new(); hm_plane.size = Vector2(0.90, 0.90)
+	heatmap_mm = _mk_mm(Color.WHITE, Vector3.ONE, true, hm_plane)
+	var hm_mat: StandardMaterial3D = heatmap_mm.material_override
+	hm_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	hm_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	hm_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	heatmap_mm.visible = false
 
 func _mk_mm(col: Color, size: Vector3, colors := false, mesh: Mesh = null) -> MultiMeshInstance3D:
 	var mmi = MultiMeshInstance3D.new()
@@ -72,54 +131,213 @@ func _mats() -> void:
 	var fl = ShaderMaterial.new(); fl.shader = load("res://shaders/floor.gdshader")
 	fl.set_shader_parameter("tile", 1.0)
 	mats.floor = fl
-	var gr = ShaderMaterial.new(); gr.shader = load("res://shaders/grass.gdshader")
-	mats.grass = gr
+	mats.grass = WorldBuild.grass_mat()
 	var pw = ShaderMaterial.new(); pw.shader = load("res://shaders/paint.gdshader")
-	pw.set_shader_parameter("col", Vector3(0.93, 0.91, 0.86))
+	pw.set_shader_parameter("col", Vector3(0.87, 0.80, 0.70))
 	mats.wall = pw
-	mats.wall_top = Geo.mat(Color(0.55, 0.58, 0.62), 0.6)
-	mats.skirt = Geo.mat(Color(0.35, 0.42, 0.5), 0.5)
-	mats.door = Geo.mat(Color(0.62, 0.45, 0.30), 0.5)
-	mats.frame = Geo.mat(Color(0.85, 0.86, 0.88), 0.4, 0.3)
+	mats.wall_top = Geo.mat(Color("#8c6d4e"), 0.62)
+	mats.skirt = Geo.mat(Color("#6e5038"), 0.56)
+	mats.door = Geo.mat(Color("#a6784e"), 0.54)
+	mats.frame = Geo.mat(Color("#9c8366"), 0.48, 0.22)
 	mats.lot = Geo.mat(Color(1.0, 0.88, 0.45, 0.22), 0.9)
 	mats.lot.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mats.hole = Geo.mat(Color(0.25, 0.35, 0.22), 0.95)
 	mats.outer = Geo.mat(Color(0.72, 0.66, 0.58), 0.8)
 
-func layout_sig() -> String:
+func structure_sig() -> String:
 	var S: Dictionary = sim.S
-	var s = str(S.lv, ":", S.w, "x", S.h, ":")
-	for r in S.rooms: s += str(r.id, ",")
-	s += ":" + str(S.items.size())
+	var cq: int = int(cam.quarter) if cam != null and "quarter" in cam else 0
+	var b_id: String = str(ClinicBiomes.for_sim(sim).get("id", "meadow"))
+	var w_id: String = ClinicBiomes.active_weather(sim)
+	var s = str(S.lv, ":", S.w, "x", S.h, ":q", cq, ":b", b_id, ":", w_id, ":hn:", S.get("hosp_name", ""), ":")
+	for r in S.rooms:
+		var it_sig: String = ""
+		var items_r: Array = r.get("it", [])
+		for it_e in items_r:
+			if it_e is Dictionary and bool(it_e.get("custom", false)):
+				it_sig += "+%s@%d,%d,%d" % [str(it_e.get("k", "")), int(it_e.x), int(it_e.y), int(it_e.get("dir", 1))]
+		s += str(r.id, ":", r.x, ",", r.y, ":", r.w, ",", r.h, ":", r.side, ":", int(r.get("tier", 0)), ":", r.get("paint", ""), ":", items_r.size(), it_sig, ";")
 	for l in S.get("lots", []): s += ("1" if l.own else "0")
 	return s
 
 func sync(gdt: float) -> void:
 	if sim == null or sim.S.is_empty(): return
-	var ns = layout_sig()
+	var buildings := structure_sig()
+	var ns := buildings
+	for i in sim.S.items: ns += str(":", i.type, ",", i.x, ",", i.y, ",", i.get("dir"))
 	if ns != sig:
 		sig = ns
-		rebuild()
+		rebuild(buildings != _structure_sig)
+		_structure_sig = buildings
 		_tiles = {}
+		_nav_grid = null
+	_start_room_fx()
+	_sync_interior_lamps()
 	_sync_doors(gdt)
-	_sync_litter()
 	_sync_dirty_wc(gdt)
 	_sync_chars(gdt)
-	_anim_rooms(gdt)
+	_sync_litter(gdt)
+	_sync_heatmap(gdt)
+	_sync_machine_wear(gdt)
+	_sync_ruins(gdt)
+	_sync_ghosts(gdt)
+	_sync_tryst_scene(gdt)
+	_tick_projectiles(maxf(gdt, 0.016))
+	ambulance_view.sync(sim)
+	if street_life: street_life.sync(sim, gdt)
+	_sync_markers()
+	if gdt > 0.0: _anim_rooms(gdt)
 	_tick_emotes(gdt)
 	_sync_labels()
+
+func set_interior_light_budget(count: int) -> void:
+	_lamp_budget = count
+	_lamp_focus = Vector3.INF
+	_sync_interior_lamps()
+
+func _sync_interior_lamps() -> void:
+	if wb == null or wb.interior_lights.is_empty() or cam == null: return
+	var point: Vector3 = cam.get_focus()
+	if _lamp_focus.distance_squared_to(point) < 1.0 and absf(_lamp_zoom - cam.size) < 2.0: return
+	_lamp_focus = point
+	_lamp_zoom = cam.size
+	var lamps := wb.interior_lights.duplicate()
+	lamps.sort_custom(func(a: SpotLight3D, b: SpotLight3D): return a.position.distance_squared_to(point) < b.position.distance_squared_to(point))
+	for i in lamps.size():
+		var lamp: SpotLight3D = lamps[i]
+		lamp.visible = i < _lamp_budget and lamp.position.distance_squared_to(point) < pow(cam.size + 6.0, 2)
+
+func reset_level() -> void:
+	_room_fx_pending.clear()
+	for fx in _room_fx.values():
+		if is_instance_valid(fx): fx.finish()
+	_room_fx.clear()
+	# Another save can reuse the same IDs for completely different people and rooms.
+	for p in puppets.values(): p.queue_free()
+	puppets.clear()
+	if ambulance_view: ambulance_view.clear_stretchers()
+	for em in emotes:
+		if is_instance_valid(em.n): em.n.queue_free()
+	emotes.clear()
+	room_k.clear()
+	room_kk.clear()
+	anim_t = 0.0
+	_lit_seen.clear()
+	_lit_pushed.clear()
+	_lit_spin.clear()
+	_was_mopping = false
+	_lit_init = false
+	_lit_sig = ""
+	for d_map in [wear_beacons, repair_nodes, ruin_nodes]:
+		for dn in d_map.values():
+			if is_instance_valid(dn): dn.queue_free()
+		d_map.clear()
+	marked_patient = -1
+	marked_room = -1
+	if street_life and street_life.has_method("reset"): street_life.reset()
+	if wb: wb.clear_layout()
+	_structure_sig = ""
+	sig = ""
+
+func stage_room(id: int, upgrade: bool) -> void:
+	_room_fx_pending[id] = upgrade
+
+func _start_room_fx() -> void:
+	for id in _room_fx_pending:
+		var room = sim.room_by_id(id)
+		if not room: continue
+		var old = _room_fx.get(id)
+		if is_instance_valid(old): old.finish()
+		var layers: Array[Node3D] = []
+		for post in sim.v25Group(room): layers.append_array(wb.room_layers(int(post.id)))
+		if layers.is_empty(): layers = wb.room_layers(id)
+		var fx := RoomStage.new()
+		add_child(fx)
+		fx.prepare(room, layers, _room_fx_pending[id])
+		_room_fx[id] = fx
+		fx.tree_exited.connect(func():
+			if _room_fx.get(id) == fx: _room_fx.erase(id))
+	_room_fx_pending.clear()
+
+func _make_marker(inner: float, outer: float, color: Color) -> MeshInstance3D:
+	var mesh := TorusMesh.new()
+	mesh.inner_radius = inner
+	mesh.outer_radius = outer
+	mesh.rings = 20
+	mesh.ring_segments = 8
+	var material := Geo.mat(color)
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var marker := Geo.mi(self, mesh, material, Vector3.ZERO, 0.0, false)
+	marker.hide()
+	return marker
+
+func mark_patient(id: int) -> void:
+	marked_patient = id
+	var p = sim.pat_by_id(id)
+	if p:
+		var r = sim.room_by_id(p.room)
+		if not r: r = sim.first_room(p.need)
+		marked_room = int(r.id) if r else -1
+	marker_until = Time.get_ticks_msec() + 4500
+
+func mark_room(id: int) -> void:
+	marked_room = id
+	marker_until = Time.get_ticks_msec() + 4500
+
+func _sync_markers() -> void:
+	var active := Time.get_ticks_msec() < marker_until
+	var patient: CharPuppet = puppets.get(marked_patient) if active else null
+	patient_marker.visible = patient != null and patient.visible
+	if patient_marker.visible:
+		patient_marker.position = Vector3(patient.position.x, .03, patient.position.z)
+	var room = sim.room_by_id(marked_room) if active else null
+	door_marker.visible = room != null
+	var door = sim.doorOut(room) if room else null
+	if door:
+		door_marker.position = Vector3(float(door.x) + .5, .03, float(door.y) + .5)
+	claw_marker.visible = claw_id >= 0 and claw_pos.is_finite()
+	if claw_marker.visible:
+		claw_marker.position = Vector3(claw_pos.x, 0.035, claw_pos.z)
+		var cp_c: CharPuppet = puppets.get(claw_id)
+		if cp_c != null:
+			cp_c.visible = true
+			cp_c.position = Vector3(claw_pos.x, 0.52, claw_pos.z)
 
 # tile -> room furniture item (for view-side "don't walk through furniture" and seat approach)
 var _tiles = {}
 var _tiles_n = -1
+var _nav_grid: AStarGrid2D
 # 0.9.9: tiles a body may not stand in or cross (walls, holes, solid furniture, chairs). Seats are entered via vs.
 func nav_blocked(x: int, y: int) -> bool:
+	# The 3D reception overflow group can stand on the apron just outside the map.
+	if y >= sim.S.h and y < sim.S.h + 2 and x >= 0 and x < sim.S.w:
+		var from_entry := absi(x - int(sim.S.ent.x))
+		if from_entry <= 7 and from_entry != 2 and sim.walk0(x, sim.S.h - 1): return false
 	if not sim.walk0(x, y): return true
 	var it = item_at_tile(x, y)
 	if it == null: return false
 	var k = str(it.k)
 	if k == "plant" or k == "noticeboard": return false
 	return not it.get("soft") or k in CharPuppet.CHAIRS
+
+func nav_tiles(start: Vector2i, goal: Vector2i) -> Array[Vector2i]:
+	if _nav_grid == null:
+		_nav_grid = AStarGrid2D.new()
+		_nav_grid.region = Rect2i(0, 0, sim.S.w, sim.S.h + 2)
+		_nav_grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+		_nav_grid.update()
+		for y in _nav_grid.region.size.y:
+			for x in _nav_grid.region.size.x:
+				if nav_blocked(x, y): _nav_grid.set_point_solid(Vector2i(x, y))
+	if not _nav_grid.region.has_point(start) or not _nav_grid.region.has_point(goal): return []
+	# A model can start on its seat tile after loading or just standing up.
+	# Allow exiting that tile without making it passable to anyone else.
+	var was_solid := _nav_grid.is_point_solid(start)
+	if was_solid: _nav_grid.set_point_solid(start, false)
+	var path := _nav_grid.get_id_path(start, goal)
+	if was_solid: _nav_grid.set_point_solid(start)
+	return path
+
 func item_at_tile(x: int, y: int):
 	var tn = sim.S.rooms.size() * 100000 + sim.S.items.size()
 	if _tiles.is_empty() or _tiles_n != tn:
@@ -135,62 +353,85 @@ func item_at_tile(x: int, y: int):
 			for tt in sim.tilesOf(i.x, i.y, fp2): _tiles[tt[1] * 10000 + tt[0]] = w
 	return _tiles.get(y * 10000 + x)
 
-func rebuild() -> void:
-	for c in static_root.get_children(): c.queue_free()
-	for c in dyn_root.get_children(): c.queue_free()
-	doors.clear(); labels.clear(); machine_fx.clear(); _stage.clear()
+func rebuild(structure_changed: bool) -> void:
+	if wb == null: wb = WorldBuild.new()
+	wb.cam_quarter = int(cam.quarter) if cam != null and "quarter" in cam else 0
+	wb.build(sim, geometry_root, fixtures_root)
+	_stage.clear()
+	if not structure_changed: return
+	for c in dyn_root.get_children():
+		if c != fixtures_root:
+			c.hide()
+			c.queue_free()
+	doors.clear(); labels.clear(); machine_fx.clear()
+	dirty_fx.clear(); _fx.clear(); ghost_nodes.clear(); projectiles.clear()
+	tryst_node = null
 	var S: Dictionary = sim.S
-	var W: int = S.w
 	var H: int = S.h
-	var tmp = Node3D.new()
-	static_root.add_child(tmp)
-	# ground beyond the 8-tile grass margin
-	var g = MeshInstance3D.new(); var gp = PlaneMesh.new(); gp.size = Vector2(W + 500, H + 500)
-	g.mesh = gp; g.material_override = mats.grass; g.position = Vector3(W / 2.0, -0.03, H / 2.0)
-	g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	static_root.add_child(g)
-	tmp.queue_free()
-	wb = WorldBuild.new()
-	wb.build(sim, static_root, dyn_root)
-	for l in S.get("lots", []):
+	_lamp_focus = Vector3.INF
+	var lot_curb_mat := Geo.mat(Color("#c99d52"), 0.55, 0.12)
+	var lot_post_mat := Geo.mat(Color("#2d5e59"), 0.52, 0.15)
+	var lots_list: Array = S.get("lots", [])
+	for li in lots_list.size():
+		var l: Dictionary = lots_list[li]
 		if not l.own:
-			_flat(dyn_root, Rect2(l.x, l.y, l.w, l.h), mats.lot, 0.01)
+			var lx: float = float(l.x)
+			var ly: float = float(l.y)
+			var lw: float = float(l.w)
+			var lh: float = float(l.h)
+			_flat(dyn_root, Rect2(lx, ly, lw, lh), mats.lot, 0.014)
+			Geo.box(dyn_root, Vector3(lw - 0.12, 0.14, 0.10), lot_curb_mat, Vector3(lx + lw * 0.5, 0.07, ly + 0.08), 0.02, false)
+			Geo.box(dyn_root, Vector3(lw - 0.12, 0.14, 0.10), lot_curb_mat, Vector3(lx + lw * 0.5, 0.07, ly + lh - 0.08), 0.02, false)
+			Geo.box(dyn_root, Vector3(0.10, 0.14, lh - 0.12), lot_curb_mat, Vector3(lx + 0.08, 0.07, ly + lh * 0.5), 0.02, false)
+			Geo.box(dyn_root, Vector3(0.10, 0.14, lh - 0.12), lot_curb_mat, Vector3(lx + lw - 0.08, 0.07, ly + lh * 0.5), 0.02, false)
+			Geo.cyl(dyn_root, 0.06, 0.07, 0.58, lot_post_mat, Vector3(lx + lw * 0.5, 0.29, ly + lh * 0.5), 10)
 			var lab = Label3D.new()
-			lab.text = "Участок $" + str(int(l.price))
-			lab.font_size = 64; lab.pixel_size = 0.01; lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-			lab.modulate = Color(1, 0.9, 0.5); lab.outline_size = 10
-			lab.position = Vector3(l.x + l.w / 2.0, 0.6, l.y + l.h / 2.0)
+			lab.font = UIKit.font_800
+			lab.text = "🏗 " + sim.lotTitle(li) + "\n$" + str(int(l.price)) + " · " + str(int(l.w * l.h)) + " кл."
+			lab.font_size = 44; lab.pixel_size = 0.0085; lab.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			lab.modulate = Color("#fff3cf"); lab.outline_size = 10; lab.outline_modulate = Color("#1b3532")
+			lab.position = Vector3(lx + lw * 0.5, 0.92, ly + lh * 0.5)
 			dyn_root.add_child(lab)
 	for r in S.rooms:
 		if r.get("par"): continue
+		if r.type == "lab": _lab_stool(r)
+		var room_data: Dictionary = sim.drm(r.type)
+		var tier := int(r.get("tier", 0))
+		var sign_title: String = room_data.name + ("  ★★" if tier == 1 else (" · ЛЮКС ★★★" if tier >= 2 else ""))
+		var wall_height := WorldBuild.room_wall_height(r.type)
+		if WorldBuild.InteriorArt.styled(r.type):
+			# Fix the sign to the real wall, offset around a rear doorway if needed.
+			var rear_door := int(r.side) == 2
+			var sign_x: float = r.x + .98 if rear_door else r.x + r.w * .5
+			var sign_at := Vector3(sign_x, wall_height - .12, r.y + WorldBuild.TH + .038)
+			var sign_yaw := 0.0
+			if rear_door and r.w < 4:
+				sign_at = Vector3(r.x + WorldBuild.TH + .038, wall_height - .12, r.y + r.h * .5)
+				sign_yaw = PI / 2.0
+			var sign_accent: Color = Color("#cfa44c") if tier >= 2 else (Color("#468985") if tier == 1 else wb.zone_color(r.type))
+			var sign_w: float = (1.92 if rear_door else 2.28) if tier >= 2 else (1.68 if rear_door else 1.95)
+			WorldBuild.InteriorArt.room_sign(dyn_root, sign_title, sign_at, sign_accent, sign_w, .24, sign_yaw)
+			continue
 		var lab2 = Label3D.new()
-		lab2.text = sim.drm(r.type).name
+		lab2.text = sign_title
 		lab2.font_size = 40; lab2.pixel_size = 0.006; lab2.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		lab2.outline_size = 12; lab2.outline_modulate = Color(0.08, 0.18, 0.24, 0.95)
+		lab2.outline_size = 8; lab2.outline_modulate = Color("#edf6fa")
 		# 0.9.6: a plaque on a short post standing on the wall top (readable, attached to the wall)
 		var post = MeshInstance3D.new(); var pm = BoxMesh.new(); pm.size = Vector3(.07, .16, .07)
-		post.mesh = pm; post.position = Vector3(r.x + r.w / 2.0, WorldBuild.HB + .08, r.y + WorldBuild.TH / 2.0)
+		post.mesh = pm; post.position = Vector3(r.x + r.w / 2.0, wall_height + .08, r.y + WorldBuild.TH / 2.0)
 		var pmat = StandardMaterial3D.new(); pmat.albedo_color = Color(0.08, 0.18, 0.24); post.material_override = pmat
 		post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		dyn_root.add_child(post)
-		lab2.set_meta("maxw", maxf(1.2, r.w - 0.3)); lab2.set_meta("hb", WorldBuild.HB + .14)
+		lab2.set_meta("maxw", maxf(1.2, r.w - 0.3)); lab2.set_meta("hb", wall_height + .14)
 		lab2.font = UIKit.font_800
-		lab2.modulate = Color(1, 1, 1, 0.92)
+		lab2.modulate = Color("#102d36").lerp(WorldBuild.room_accent(room_data.get("color", "#70a8a0")), 0.12)
 		lab2.width = 400; lab2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		# middle of the back wall, just above the wall top: never on top of people (0.9.5)
-		lab2.position = Vector3(r.x + r.w / 2.0, WorldBuild.HB + 0.4, r.y + WorldBuild.TH / 2.0)
+		lab2.position = Vector3(r.x + r.w / 2.0, wall_height + 0.4, r.y + WorldBuild.TH / 2.0)
 		dyn_root.add_child(lab2)
 		labels[r.id] = lab2
-		if r.type == "lab": _lab_stool(r)
 	_lab_zoom = -1.0
-	var ent = Label3D.new()
-	ent.text = "Больница «Карачун»"
-	ent.font_size = 48; ent.pixel_size = 0.008; ent.billboard = BaseMaterial3D.BILLBOARD_ENABLED; ent.outline_size = 12
-	ent.modulate = Color(1, 0.95, 0.7)
-	ent.position = Vector3(S.ent.x + 0.5, 1.0, H + 3.6)   # on the lawn, away from the walking crowd
-	ent.font = UIKit.font_800
-	dyn_root.add_child(ent)
-	labels["ent"] = ent
+	WorldBuild.InteriorArt.entry_sign(dyn_root, Vector3(S.ent.x + 4.8, -.11, H + 0.82), Wave3Systems.hospital_name(sim))
 
 func _lab_stool(r) -> void:
 	var sp = sim.spotPatient(r)
@@ -238,13 +479,72 @@ func _sync_doors(_gdt: float) -> void:
 const WRAP_COLS := [Color(0.9, 0.2, 0.2), Color(0.95, 0.75, 0.1), Color(0.2, 0.5, 0.9), Color(0.3, 0.75, 0.3), Color(0.85, 0.4, 0.8)]
 func _lit_h(l) -> int:
 	return absi(int(float(l.x) * 1000.0) * 73856093 ^ int(float(l.y) * 1000.0) * 19349663)
-func _sync_litter() -> void:
+func _push_debris_by_mop(key: int, base: Vector3, mp, gdt: float, radius := 0.045) -> Vector3:
+	if mp == null:
+		return base
+	var cp: CharPuppet = mp.cp
+	var tip: Vector3 = cp.mop_tip_world
+	if tip == Vector3.INF:
+		return base
+	var off: Vector2 = _lit_pushed.get(key, Vector2.ZERO)
+	# Gentle gather pull toward the mess centre so strokes herd debris without knocking it metres away
+	off = off.move_toward(Vector2.ZERO, 0.28 * gdt)
+	var pos2 := Vector2(base.x, base.z) + off
+	var tip2 := Vector2(tip.x, tip.z)
+	var hy := cp.mop_head_yaw
+	var ax_r := Vector2(cos(hy), -sin(hy))
+	var ax_f := Vector2(sin(hy), cos(hy))
+	var rel := pos2 - tip2
+	var lx := rel.dot(ax_r)
+	var lz := rel.dot(ax_f)
+	var hw := 0.175 + radius
+	var hd := 0.065 + radius
+	if absf(lx) < hw and absf(lz) < hd:
+		var v2 := Vector2(cp.mop_vel_world.x, cp.mop_vel_world.z)
+		var vr := v2.dot(ax_r)
+		var vf := v2.dot(ax_f)
+		var before := pos2
+		if absf(vr) >= absf(vf) * 0.7 and absf(vr) > 0.03:
+			lx = hw * (1.0 if vr > 0.0 else -1.0)
+			lz = maxf(lz, 0.035)
+		else:
+			lz = hd
+		pos2 = tip2 + ax_r * lx + ax_f * lz
+		off = pos2 - Vector2(base.x, base.z)
+		if off.length() > 0.36:
+			off = off.normalized() * 0.36
+			pos2 = Vector2(base.x, base.z) + off
+		_lit_spin[key] = float(_lit_spin.get(key, 0.0)) + before.distance_to(pos2) * 18.0
+	_lit_pushed[key] = off
+	return Vector3(pos2.x, base.y, pos2.y)
+
+func _sync_litter(gdt := 0.0) -> void:
 	var lit: Array = sim.S.litter
 	_tick_fx()
+	var active_mops := {}
+	for s in sim.S.staff:
+		if not s.get("mop"): continue
+		var t = s.get("cl") if s.get("cl") else s.get("task")
+		if t == null or t.get("k") != "clean": continue
+		var o = t.get("o")
+		if not (o is Dictionary and o.has("x")): continue
+		var cp: CharPuppet = puppets.get(s.id)
+		if cp == null or cp.mop_tip_world == Vector3.INF: continue
+		var rem_t := -1.0
+		var max_t := 4.5 if o.get("v") else 2.0
+		if s.get("cl") is Dictionary and s.cl.has("t"):
+			rem_t = float(s.cl.t)
+			max_t = 4.5 if o.get("v") else 3.5
+		elif s.has("t"):
+			rem_t = float(s.t)
+		var prog: float = clampf(1.0 - rem_t / max_t, 0.0, 0.90) if rem_t >= 0.0 else clampf(cp.mop_phase / max_t, 0.0, 0.90)
+		active_mops[_lit_h(o)] = {"cp": cp, "prog": prog}
+	var mopping_now: bool = not active_mops.is_empty()
 	var sg = str(lit.size())
 	for l in lit: sg += "," + str(_lit_h(l))
-	if sg == _lit_sig: return
+	if sg == _lit_sig and not mopping_now and not _was_mopping: return
 	_lit_sig = sg
+	_was_mopping = mopping_now
 	if OS.get_environment("DBG_LIT") != "": print("LIT n ", lit.size(), " ", lit.slice(0, 3))
 	var wr = []; var cu = []; var pa = []; var vo = []; var po = []
 	var now = {}
@@ -253,58 +553,89 @@ func _sync_litter() -> void:
 		now[h] = true
 		if l.get("v") == 2: po.append(l)
 		elif l.get("v"): vo.append(l)
+		elif l.get("receipt"): pa.append(l)
 		elif h % 3 == 0: wr.append(l)
 		elif h % 3 == 1: cu.append(l)
 		else: pa.append(l)
 		if _lit_init and not _lit_seen.has(h): _on_new_mess(l)
+	for old_k in _lit_pushed.keys():
+		if not now.has(old_k) and not now.has(int(old_k) / 8):
+			_lit_pushed.erase(old_k)
+			_lit_spin.erase(old_k)
 	_lit_seen = now; _lit_init = true
+	var step_dt: float = gdt if gdt > 0.0 else 0.016
 	var mm = litter_mm.multimesh
 	mm.instance_count = wr.size()
 	for i in wr.size():
 		var l = wr[i]; var h = _lit_h(wr[i])
-		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(h % 628) / 100.0).rotated(Vector3(1, 0, 0), 0.08), Vector3(float(l.x) + 0.5, 0.01, float(l.y) + 0.5)))
+		var mp = active_mops.get(h)
+		var p_wr := _push_debris_by_mop(h, Vector3(float(l.x) + 0.5, 0.006, float(l.y) + 0.5), mp, step_dt, 0.05)
+		var spin := float(_lit_spin.get(h, 0.0))
+		var sc := lerpf(1.0, 0.72, float(mp.prog)) if mp != null else 1.0
+		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(h % 628) / 100.0 + spin * 0.35).rotated(Vector3(1, 0, 0), 0.05).scaled(Vector3.ONE * sc), p_wr))
 		mm.set_instance_color(i, WRAP_COLS[(h / 3) % WRAP_COLS.size()])
 	mm = cup_mm.multimesh
 	mm.instance_count = cu.size()
 	for i in cu.size():
 		var l = cu[i]; var h = _lit_h(cu[i])
-		var b = Basis(Vector3(0, 0, 1), PI * 0.5).rotated(Vector3.UP, float(h % 628) / 100.0)
-		mm.set_instance_transform(i, Transform3D(b, Vector3(float(l.x) + 0.5, 0.034, float(l.y) + 0.5)))
+		var mp = active_mops.get(h)
+		var p_cu := _push_debris_by_mop(h, Vector3(float(l.x) + 0.5, 0.034, float(l.y) + 0.5), mp, step_dt, 0.05)
+		var spin := float(_lit_spin.get(h, 0.0))
+		var b = Basis(Vector3(0, 0, 1), PI * 0.5).rotated(Vector3(1, 0, 0), spin).rotated(Vector3.UP, float(h % 628) / 100.0 + spin * 0.22)
+		mm.set_instance_transform(i, Transform3D(b, p_cu))
 	mm = paper_mm.multimesh
 	mm.instance_count = pa.size()
 	for i in pa.size():
 		var l = pa[i]; var h = _lit_h(pa[i])
-		mm.set_instance_transform(i, Transform3D(Basis(Vector3(0.3, 1, 0.1).normalized(), float(h % 628) / 100.0), Vector3(float(l.x) + 0.5, 0.03, float(l.y) + 0.5)))
+		var mp = active_mops.get(h)
+		var p_pa := _push_debris_by_mop(h, Vector3(float(l.x) + 0.5, 0.028, float(l.y) + 0.5), mp, step_dt, 0.048)
+		var spin := float(_lit_spin.get(h, 0.0))
+		mm.set_instance_transform(i, Transform3D(Basis(Vector3(0.3, 1, 0.1).normalized(), float(h % 628) / 100.0 + spin), p_pa))
 	mm = vomit_mm.multimesh
 	var mm2 = vomit2_mm.multimesh
 	mm.instance_count = vo.size(); mm2.instance_count = vo.size() * 3
 	for i in vo.size():
 		var l = vo[i]; var h = _lit_h(vo[i])
-		var c = Vector3(float(l.x) + 0.5, 0.006, float(l.y) + 0.5)
-		var rot = float(h % 628) / 100.0
-		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rot).scaled(Vector3(1.0 + float(h % 5) * 0.1, 1, 0.7 + float(h % 3) * 0.1)), c))
+		var mp = active_mops.get(h)
+		var c := Vector3(float(l.x) + 0.5, 0.0035, float(l.y) + 0.5)
+		var rot := float(h % 628) / 100.0
+		var wipe := lerpf(1.0, 0.20, float(mp.prog)) if mp != null else 1.0
+		var smear := Vector3.ZERO
+		if mp != null:
+			var cp_v: CharPuppet = mp.cp
+			smear = Vector3(cp_v.mop_tip_world.x - c.x, 0.0, cp_v.mop_tip_world.z - c.z).limit_length(0.055) * 0.55
+		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, rot).scaled(Vector3((1.0 + float(h % 5) * 0.1) * wipe, 1.0, (0.7 + float(h % 3) * 0.1) * wipe)), c + smear))
 		for j in 3:
-			var a = rot + j * 2.1 + float((h >> (j * 3)) % 7) * 0.2
-			var rr = 0.12 + float((h >> (j * 4)) % 5) * 0.03
-			mm2.set_instance_transform(i * 3 + j, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (0.6 + 0.2 * j)), c + Vector3(cos(a) * rr, 0.004, sin(a) * rr)))
+			var a := rot + j * 2.1 + float((h >> (j * 3)) % 7) * 0.2
+			var rr := 0.12 + float((h >> (j * 4)) % 5) * 0.03
+			var ch_base: Vector3 = c + Vector3(cos(a) * rr, 0.004, sin(a) * rr)
+			var ch_pos: Vector3 = _push_debris_by_mop(h * 8 + j + 1, ch_base, mp, step_dt, 0.035)
+			var ch_sc: float = (0.55 + 0.18 * j) * (lerpf(1.0, 0.06, clampf(float(mp.prog) * 1.4, 0.0, 1.0)) if mp != null else 1.0)
+			mm2.set_instance_transform(i * 3 + j, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * ch_sc), ch_pos))
 
 	mm = poo_mm.multimesh
 	mm.instance_count = po.size()
 	for i in po.size():
 		var l = po[i]; var h = _lit_h(po[i])
-		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(h % 628) / 100.0).scaled(Vector3(1.1, 1, 0.75)), Vector3(float(l.x) + 0.5, 0.007, float(l.y) + 0.5)))
+		var mp = active_mops.get(h)
+		var wipe_p := lerpf(1.0, 0.20, float(mp.prog)) if mp != null else 1.0
+		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, float(h % 628) / 100.0).scaled(Vector3(1.1 * wipe_p, 1.0, 0.75 * wipe_p)), Vector3(float(l.x) + 0.5, 0.004, float(l.y) + 0.5)))
 
 # 0.9.9: whoever made the mess is shown making it: a sick patient doubles over and retches, a litterer drops it
 func _on_new_mess(l) -> void:
 	var at = Vector3(float(l.x) + 0.5, 0, float(l.y) + 0.5)
 	var best = null; var bd = 1.3
+	if l.get("source") != null:
+		best = puppets.get(int(l.source))
+		if not best or not best.visible or best.position.distance_to(at) > 1.8: return
 	for id in puppets:
+		if l.get("source") != null: break
 		var p: CharPuppet = puppets[id]
 		if p.is_staff or not p.visible: continue
 		var d = Vector2(p.position.x - at.x, p.position.z - at.z).length()
 		if d < bd: bd = d; best = p
 	if best == null: return
-	if l.get("v"):
+	if int(l.get("v", 0)) == 1:
 		best.retch_t = 1.4
 		var gm = get_tree().current_scene
 		if cam and cam.is_position_in_frustum(at) and gm and gm.has_method("snd"): gm.snd("retch")
@@ -327,7 +658,8 @@ func _tick_fx() -> void:
 		if not is_instance_valid(q.n) or q.t > q.life:
 			if is_instance_valid(q.n): q.n.queue_free()
 			_fx.remove_at(i); continue
-		q.v.y -= 6.0 * dt
+		if not q.get("float_up"):
+			q.v.y -= 6.0 * dt
 		q.n.position += q.v * dt
 		if q.n.position.y < 0.02: q.n.position.y = 0.02; q.v = Vector3.ZERO
 
@@ -340,49 +672,161 @@ func _fill_mm(mmi: MultiMeshInstance3D, arr: Array) -> void:
 		mm.set_instance_transform(i, Transform3D(Basis(Vector3.UP, fmod(float(l.x) * 7.3 + float(l.y) * 3.1, TAU)), Vector3(float(l.x) + 0.5, 0.012, float(l.y) + 0.5)))
 
 const BIG := ["balloonhead", "cloudhead", "statichair", "flathead"]
+const StaffFaces = preload("res://scripts/view/staff_faces.gd")
 const INV := ["lostshadow"]
 # 45.x drew these skin diseases with a bandaged "mummy" body (looked like an untextured mannequin);
 # 0.9.2 shows them as a normal patient with the symptom painted on the skin instead
 const MUM := []
-const DIS_ICON := {"pixel": "👾", "yawn": "🥱", "nosewhistle": "🎶", "giggles": "🤭", "grumpliver": "😤", "squareeyes": "🔲", "balloonhead": "🎈", "echo": "🔁", "rubberknee": "🦘", "puffytoes": "🦶", "selfiesyndrome": "🤳", "blinknose": "🔴", "drumheart": "🥁", "soapsneeze": "🫧", "jellyspine": "🍮", "lostshadow": "👻", "fizzyblood": "🥤", "twistedtongue": "👅", "cloudhead": "☁️", "hiccupclock": "⏰", "glowskin": "✨", "spotty": "🍄", "zebra": "🦓", "tail": "🐒", "flathead": "🥞", "deflated": "🫠", "statichair": "⚡", "lowbattery": "🪫", "bluescreen": "💻", "looping": "🔂", "lazyheart": "🫀", "wanderliver": "🧳", "chattykidney": "💬", "bagpipelungs": "🎵", "gourmetstomach": "🦪", "lovesickheart": "💘", "sneezykidney": "🤧", "diarrhea": "💩"}
 const SHOES := [Color(0.13, 0.11, 0.1), Color(0.36, 0.22, 0.13), Color(0.93, 0.93, 0.92), Color(0.18, 0.3, 0.55), Color(0.55, 0.12, 0.12), Color(0.5, 0.45, 0.4)]
 const ROCK := ["echo", "giggles", "drumheart", "looping", "bagpipelungs", "hiccupclock"]
-const STAFF_GLB := {"doctor": "doctor", "nurse": "nurse", "receptionist": "receptionist", "handyman": "orderly", "orderly": "orderly"}
-const STAFF_TINT := {"handyman": Color(0.3, 0.45, 0.85), "orderly": null}
+const STAFF_TINT := {}
+const PATIENT_GLB := {
+	"pocketwinter": "clinic/pocketwinter_reference",
+	"receiptfall": "clinic/receiptfall_v1",
+	"moonboots": "clinic/moonboots_v1",
+	"diarrhea": "clinic/diarrhea_v1",
+	"rubberjoint": "clinic/rubberjoint_v1",
+	"echo": "clinic/echo_v1",
+	"sneezykidney": "clinic/sneezykidney_v1",
+	"lowbattery": "clinic/lowbattery_v1",
+	"thoughtknot": "clinic/thoughtknot_v1",
+	"drumheart": "clinic/drumheart_v1",
+	"hiccupclock": "clinic/hiccupclock_v1",
+	"selfiesyndrome": "clinic/selfiesyndrome_v1",
+}
+const CLINIC_PATIENT_POOL_F := [
+	"clinic/receiptfall_v1",
+	"clinic/echo_v1",
+	"clinic/sneezykidney_v1",
+	"clinic/selfiesyndrome_v1",
+]
+const CLINIC_PATIENT_POOL_M := [
+	"clinic/pocketwinter_reference",
+	"clinic/moonboots_v1",
+	"clinic/diarrhea_v1",
+	"clinic/rubberjoint_v1",
+	"clinic/lowbattery_v1",
+	"clinic/thoughtknot_v1",
+	"clinic/drumheart_v1",
+	"clinic/hiccupclock_v1",
+]
+const CLINIC_SCALE := {
+	"clinic/pocketwinter_reference": 1.02,
+	"clinic/receiptfall_v1": 0.95,
+	"clinic/moonboots_v1": 0.98,
+	"clinic/diarrhea_v1": 0.95,
+	"clinic/rubberjoint_v1": 0.96,
+	"clinic/echo_v1": 1.00,
+	"clinic/sneezykidney_v1": 0.92,
+	"clinic/lowbattery_v1": 1.04,
+	"clinic/thoughtknot_v1": 0.95,
+	"clinic/drumheart_v1": 1.01,
+	"clinic/hiccupclock_v1": 0.96,
+	"clinic/selfiesyndrome_v1": 0.94,
+	"clinic/chief_v1": 1.01,
+}
+
+func _staff_vis_role(e: Dictionary) -> String:
+	if e.type == "dispatcher": return "receptionist"
+	if str(e.get("type", "")) == "doctor":
+		var r = sim.room_by_id(e.get("room")) if sim != null else null
+		if r != null and r.type == "chief":
+			return "chief"
+		if r != null and r.type in ["surgery", "transplant", "trauma", "neurosurgery", "theatre_doctor"]:
+			return "surgeon"
+	return str(e.get("type", "doctor"))
+
+func _staff_department(p: CharPuppet, e: Dictionary) -> void:
+	var room = sim.room_by_id(e.get("room"))
+	var type := str(room.type) if room and e.state == "work" else ""
+	if p.get_meta("uniform_department", "") == type: return
+	p.set_meta("uniform_department", type)
+	var old = p.props.get("detail_department")
+	if is_instance_valid(old): old.queue_free()
+	p.props.erase("detail_department")
+	var colors := {"intake": "#2f8e8a", "intake_doctor": "#2f8e8a", "icu": "#287ab0", "ward": "#7775aa",
+		"pharmacy": "#738846", "lab": "#883e57", "cardio": "#a94d53", "psych": "#947047", "epidemiology": "#e2af40",
+		"morgue_pathology": "#635d78", "dispatch": "#345d71"}
+	var marked: String = "#317867" if Sim.Theatre.is_operating(type) or Sim.Theatre.POSTS.has(type) else colors.get(type, "")
+	if not marked.is_empty(): p.add_uniform_detail("department", Color(marked))
+
+func make_portrait_puppet(e: Dictionary, parent_node: Node) -> CharPuppet:
+	return _make_puppet_into(e, false, parent_node)
 
 func _make_puppet(e: Dictionary, staff: bool) -> CharPuppet:
+	return _make_puppet_into(e, staff, chars_root)
+
+func _make_puppet_into(e: Dictionary, staff: bool, target_parent: Node) -> CharPuppet:
 	var p = CharPuppet.new()
-	chars_root.add_child(p)
+	target_parent.add_child(p)
 	var glb = "patient_a"
 	var tint = null
 	var dis_look = ""
+	var scale_k := 1.0
 	var L: Dictionary = {}
+	var is_vip := not staff and bool(e.get("vip", false))
+	var vip_role: String = str(e.get("vip_look_role", "")) if is_vip else ""
+	var vip_variant := int(e.get("vip_look_variant", 0))
 	if staff:
-		glb = STAFF_GLB.get(e.type, "patient_a")
+		var vrole := _staff_vis_role(e)
+		p.set_meta("vis_role", vrole)
+		var p_var := StaffProfiles.portrait_variant(e)
+		glb = StaffFaces.model_for(e.type, p_var)
 		tint = STAFF_TINT.get(e.type)
-		p.kind = e.type
+		p.kind = "receptionist" if e.type == "dispatcher" else e.type
+		scale_k = StaffFaces.height_scale(e.type, p_var)
 	else:
-		var dis: String = "" if e.get("healed") else str(e.get("dis", ""))
+		var diagnosis := str(e.get("dis", ""))
+		var look_case: String = e.get_or_add("look_case", diagnosis)
+		var dis: String = "" if e.get("healed") else diagnosis
 		dis_look = dis
-		L = LookPool.roll(e, dis, bool(e.get("vip", false)))
-		glb = L.glb; tint = L.tint
-		if L.tex != "": p.cloth_tex = load(L.tex)
+		if is_vip and OS.get_environment("LOOK_GLB").is_empty():
+			dis_look = ""
+			glb = StaffFaces.model_for(vip_role, vip_variant) if vip_role != "" else "clinic/chief_v1"
+			scale_k = StaffFaces.height_scale(vip_role, vip_variant) if vip_role != "" else 1.02
+		elif look_case != "" and look_case != "lostshadow" and OS.get_environment("LOOK_GLB").is_empty():
+			if PATIENT_GLB.has(look_case):
+				glb = PATIENT_GLB[look_case]
+				scale_k = float(CLINIC_SCALE.get(glb, 1.0))
+			else:
+				var pool: Array = CLINIC_PATIENT_POOL_F if StaffProfiles.is_female(e) else CLINIC_PATIENT_POOL_M
+				glb = pool[posmod(int(e.get("look_id", e.id)), pool.size())]
+				var meta := LookPool.roll(e, "", false)
+				scale_k = float(CLINIC_SCALE.get(glb, 1.0)) * clampf(float(meta.scale), 0.76, 1.06)
+				p.stoop = float(meta.stoop)
+				p.head_k = float(meta.head_k)
+			if dis == "balloonhead":
+				p.head_k = 1.8
+		else:
+			L = LookPool.roll(e, dis, is_vip)
+			glb = L.glb; tint = L.tint
+			scale_k = float(L.scale)
+			if L.tex != "":
+				p.cloth_tex = LookPool.gray_texture(L.tex) if dis == "monochrome" else load(L.tex)
 		p.kind = "patient"
 	p.is_staff = staff
 	p.eid = e.id
-	p.setup("res://assets/chars/%s.glb" % glb, tint, float(L.scale) if not L.is_empty() else 1.0)
+	p.setup("res://assets/chars/%s.glb" % glb, tint, scale_k)
 	if not L.is_empty(): LookPool.apply(p, L)
-	var hsh: int = absi(hash(int(e.id) * 7919 + 13))
-	var tone: Color = CharPuppet.SKIN_TONES[hsh % CharPuppet.SKIN_TONES.size()]
+	var hsh: int = absi(hash(int(e.get("look_id", e.id)) * 7919 + 13))
+	var tone: Color = CharPuppet.SKIN_TONES[hsh % CharPuppet.SKIN_TONES.size()] if staff else L.get("skin_tint", Color.WHITE)
 	var shoe: Color = SHOES[(hsh / 7) % SHOES.size()]
 	if staff:
 		shoe = Color(0.95, 0.95, 0.95) if e.type == "nurse" else (Color(0.1, 0.1, 0.1) if e.type in ["doctor", "receptionist"] else Color(0.2, 0.2, 0.22))
 	p.set_look(tone, shoe, dis_look)
+	if staff: StaffFaces.apply(p, e.type, StaffProfiles.portrait_variant(e))
+	if vip_role != "" and OS.get_environment("LOOK_GLB").is_empty(): StaffFaces.apply(p, vip_role, vip_variant)
+	if staff: _staff_department(p, e)
+	if staff and e.type == "doctor" and p.get_meta("vis_role") != "doctor":
+		p.set_duty_uniform(str(p.get_meta("vis_role")))
 	p.healed_look = (e.get("healed") == true)
-	if not staff and dis_look != "" and DIS_ICON.has(dis_look):
+	if not staff and p.healed_look and e.get("dis") == "selfiesyndrome": DisCue.attach_phone(p)
+	if not staff and p.healed_look and e.get("dis") == "moonboots": p.stoop = maxf(p.stoop, 0.14)
+	var dis_icon := DisCue.icon(dis_look) if not staff and not dis_look.is_empty() else null
+	if dis_icon != null:
 		# 0.9.5 used emoji text: some phones draw missing glyphs as white rectangles -> bundled icon textures
 		var bl = Sprite3D.new()
-		bl.texture = load("res://assets/icons/%s.png" % dis_look)
+		bl.texture = dis_icon
 		bl.pixel_size = 0.0022
 		bl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		bl.shaded = false; bl.double_sided = true; bl.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
@@ -395,10 +839,13 @@ func _make_puppet(e: Dictionary, staff: bool) -> CharPuppet:
 			if not ("Clothes" in mn or mn.begins_with("Uniform_")): mi.visible = false
 		p.attach_prop("hat", _hat(), "Head", Vector3(0, 0.16, 0))
 		p.attach_prop("glasses", _glasses(), "Head", Vector3(0, 0.09, 0.105))
-	if staff and e.type == "receptionist":
+	if staff and e.type == "receptionist" and glb == "receptionist":
 		p.attach_prop("glasses", _glasses(), "Head", Vector3(0, 0.09, 0.105))
-	if staff and e.type == "nurse":
-		p.attach_prop("cap", _nurse_cap(), "Head", Vector3(0, 0.22, 0.0))
+	if staff and e.type in ["orderly", "handyman"] and glb == "orderly":
+		p.add_uniform_detail(e.type, Color("#39896a") if e.type == "orderly" else Color("#8a5f35"))
+	if is_vip and OS.get_environment("LOOK_GLB").is_empty():
+		p.attach_prop("vip_hat", _hat(), "Head", Vector3(0, 0.165, 0))
+	if e.get("postman"): p.add_uniform_detail("satchel", Color("#93633a"))
 	return p
 
 static func _shirt_hue(h: float) -> float:
@@ -429,94 +876,119 @@ func _hat() -> Node3D:
 	Geo.cyl(n, 0.095, 0.1, 0.13, m, Vector3(0, 0.07, 0), 18)
 	return n
 
-func _nurse_cap() -> Node3D:
-	var n = Node3D.new()
-	var w = Geo.mat(Color(0.97, 0.97, 0.97), 0.6)
-	var red = Geo.mat(Color(0.85, 0.15, 0.15), 0.5)
-	Geo.box(n, Vector3(0.2, 0.07, 0.12), w, Vector3(0, 0, 0.02), 0.02)
-	Geo.box(n, Vector3(0.05, 0.016, 0.004), red, Vector3(0, 0.0, 0.082), 0.001)
-	Geo.box(n, Vector3(0.016, 0.05, 0.004), red, Vector3(0, 0.0, 0.082), 0.001)
-	return n
-
 func _sync_chars(gdt: float) -> void:
 	var seen = {}
-	var cp: Vector3 = cam.global_position if cam else Vector3.ZERO
 	var focus = Vector3.ZERO
 	if cam and cam.has_method("get_focus"): focus = cam.get_focus()
 	var zoom: float = cam.size if cam else 20.0
 	var vs = get_viewport().get_visible_rect().size
-	_tall = maxf(1.0, vs.y / maxf(1.0, vs.x)) if cam and cam.keep_aspect == Camera3D.KEEP_WIDTH else 1.0
+	var camera_space := Transform3D.IDENTITY
+	var half_view := Vector2(INF, INF)
+	if cam and vs.x > 0.0 and vs.y > 0.0 and not audit_all:
+		camera_space = cam.get_camera_transform().affine_inverse()
+		var aspect := float(vs.x / vs.y)
+		var perspective_pad := 1.22 if cam.projection == Camera3D.PROJECTION_PERSPECTIVE else 1.0
+		if cam.keep_aspect == Camera3D.KEEP_WIDTH:
+			half_view = Vector2(1.0, 1.0 / aspect) * (zoom * .5 * perspective_pad)
+		else:
+			half_view = Vector2(aspect, 1.0) * (zoom * .5 * perspective_pad)
 	_scale_labels(zoom)
 	for e in sim.S.pats:
-		_sync_one(e, false, gdt, seen, focus, zoom)
+		_sync_one(e, false, gdt, seen, focus, zoom, camera_space, half_view)
 	for e in sim.S.staff:
-		_sync_one(e, true, gdt, seen, focus, zoom)
+		if e.state == "shift_home": continue
+		_sync_one(e, true, gdt, seen, focus, zoom, camera_space, half_view)
 	for id in puppets.keys():
 		if not seen.has(id):
 			puppets[id].queue_free()
 			puppets.erase(id)
 	_separate(gdt)
 
-# visual-only personal space: standing/walking bodies closer than MIN_SEP are eased apart (sim positions untouched),
-# so two people never render inside each other at doors / queues
+# Visual-only personal space: anticipate encounters and ease nearby bodies apart without changing sim positions.
 const MIN_SEP := 0.7
-const LOOK_SEP := 1.6
+const LOOK_SEP := 2.25
+const SEP_SPEED := 0.88
 func _separate(gdt: float) -> void:
-	_separate_pass(gdt, 0)
-
-func _separate_pass(gdt: float, pass_i: int) -> void:
+	if gdt <= 0.0: return
 	var arr = []
+	var buckets := {}
+	var cells: Array[Vector2i] = []
+	var fixed: Array[bool] = []
 	for id in puppets:
 		var p: CharPuppet = puppets[id]
-		if p.visible and p.lie_k < 0.05: arr.append(p)
+		if not p.visible or p.lie_k >= 0.05 or p.cur.begins_with("Death"):
+			p.sep_off = Vector3.ZERO
+			continue
+		var cell := Vector2i(floori(p.position.x / LOOK_SEP), floori(p.position.z / LOOK_SEP))
+		if not buckets.has(cell): buckets[cell] = []
+		buckets[cell].append(arr.size())
+		cells.append(cell)
+		fixed.append(p.is_fixed())
+		arr.append(p)
 	var push = {}
 	for i in arr.size():
 		var a: CharPuppet = arr[i]
-		var fa = a.is_fixed()
-		for j in range(i + 1, arr.size()):
-			var b: CharPuppet = arr[j]
-			var dx = b.position.x - a.position.x
-			var dz = b.position.z - a.position.z
-			if absf(dx) > LOOK_SEP or absf(dz) > LOOK_SEP: continue
-			var d = sqrt(dx * dx + dz * dz)
-			if d >= LOOK_SEP: continue
-			var fb = b.is_fixed()
-			if fa and fb: continue
-			var n = Vector3(dx, 0, dz) / d if d > 0.001 else Vector3(1, 0, 0).rotated(Vector3.UP, float(a.eid * 7 + b.eid))
-			# 0.9.9: two bodies walking into each other step aside early (each to its own right) instead of
-			# pushing head-on until they pass through one another
-			var rv: Vector3 = a.vel - b.vel
-			var closing = rv.dot(n)
-			if closing > 0.15 and pass_i == 0:
-				var lat = Vector3(-n.z, 0, n.x)
-				var ttc = clampf((d - MIN_SEP * 0.8) / closing, 0.0, 2.0)
-				var kl = clampf((LOOK_SEP - d) / (LOOK_SEP - MIN_SEP * 0.6), 0.0, 1.0) * 0.42 * (1.0 - ttc / 2.0 * 0.5)
-				var kla = 0.0 if fa else (kl * 2.0 if fb else kl)
-				var klb = 0.0 if fb else (kl * 2.0 if fa else kl)
-				push[a] = push.get(a, Vector3.ZERO) + lat * kla
-				push[b] = push.get(b, Vector3.ZERO) - lat * klb
-			if d >= MIN_SEP: continue
-			var k = (MIN_SEP - d) * 0.5
-			var ka = 0.0 if fa else (k * 2.0 if fb else k)
-			var kb = 0.0 if fb else (k * 2.0 if fa else k)
-			push[a] = push.get(a, Vector3.ZERO) - n * ka
-			push[b] = push.get(b, Vector3.ZERO) + n * kb
+		var cell := cells[i]
+		for y in range(cell.y - 1, cell.y + 2):
+			for x in range(cell.x - 1, cell.x + 2):
+				var bucket = buckets.get(Vector2i(x, y))
+				if bucket == null: continue
+				for j in bucket:
+					if j <= i or (fixed[i] and fixed[j]): continue
+					_separation_pair(a, arr[j], fixed[i], fixed[j], push)
 	for p in arr:
-		if pass_i == 1:
-			if not p.is_fixed(): p.position += _free_push(p.position, push.get(p, Vector3.ZERO).limit_length(0.3)) * 0.6
-			continue
+		var base: Vector3 = p.position
+		var max_shift := SEP_SPEED * gdt
 		if p.is_fixed():
-			p.sep_off = p.sep_off.lerp(Vector3.ZERO, minf(1.0, gdt * 10.0 + 0.1))
-			p.position += p.sep_off
+			p.sep_off = p.sep_off.move_toward(Vector3.ZERO, max_shift)
+			p.position = base + p.sep_off
 			continue
 		var tgt: Vector3 = push.get(p, Vector3.ZERO)
-		if tgt.length() > 0.55: tgt = tgt.normalized() * 0.55
-		tgt = _free_push(p.position, tgt)
-		p.sep_off = p.sep_off.lerp(tgt, minf(1.0, 0.3 + gdt * 8.0))
-		p.position += p.sep_off
-	if pass_i == 0:
-		_separate_pass(gdt, 1)
-		if _dbg_ov: _overlap_stat(arr)
+		if tgt.is_zero_approx() and p.sep_off.is_zero_approx() and p.previous_visual_position.is_equal_approx(base):
+			continue
+		tgt = _free_push(base, tgt.limit_length(.50))
+		var offset: Vector3 = p.sep_off.move_toward(tgt, max_shift)
+		var final_pos: Vector3 = base + _free_push(base, offset)
+		if p.cue_vs == null:
+			# Even if an existing sidestep is invalidated by a doorway, don't
+			# snap the offset away. Retreat onto the existing safe walking path.
+			var prev: Vector3 = p.previous_visual_position
+			var raw_old: Vector3 = p.previous_walk_position
+			var budget := raw_old.distance_to(base) + max_shift
+			final_pos = prev.move_toward(final_pos, budget)
+			var tile := CharPuppet._tile_at(prev)
+			if not p._nav_los(self, prev, final_pos, tile, 0.0):
+				final_pos = prev.move_toward(raw_old, budget)
+				if not p._nav_los(self, prev, final_pos, tile, 0.0):
+					final_pos = prev
+		p.position = final_pos
+		p.sep_off = final_pos - base
+	if _dbg_ov: _overlap_stat(arr)
+
+func _separation_pair(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Dictionary) -> void:
+	if sim != null and sim.S.get("tryst_scene") is Dictionary:
+		var tr_s: Dictionary = sim.S.tryst_scene
+		var ta: int = int(tr_s.get("a", -1))
+		var tb: int = int(tr_s.get("b", -1))
+		if (a.eid == ta and b.eid == tb) or (a.eid == tb and b.eid == ta):
+			return
+	var delta := b.position - a.position
+	delta.y = 0.0
+	var d := delta.length()
+	if d >= LOOK_SEP: return
+	var normal := delta / d if d > 0.001 else Vector3.RIGHT.rotated(Vector3.UP, float(a.eid * 7 + b.eid))
+	# Walkers approaching head-on move aside before they overlap.
+	var relative: Vector3 = a.vel - b.vel
+	if relative.dot(normal) > 0.15:
+		var lateral := Vector3(-relative.z, 0, relative.x).normalized()
+		var miss := absf(delta.dot(lateral))
+		var force := clampf((LOOK_SEP - d) / (LOOK_SEP - 1.0), 0.0, 1.0) * .5 * (1.0 - clampf(miss / MIN_SEP, 0.0, 1.0))
+		push[a] = push.get(a, Vector3.ZERO) + lateral * (0.0 if fa else (force * 2.0 if fb else force))
+		push[b] = push.get(b, Vector3.ZERO) - lateral * (0.0 if fb else (force * 2.0 if fa else force))
+	if d >= MIN_SEP: return
+	var separation := (MIN_SEP - d) * 0.5
+	push[a] = push.get(a, Vector3.ZERO) - normal * (0.0 if fa else (separation * 2.0 if fb else separation))
+	push[b] = push.get(b, Vector3.ZERO) + normal * (0.0 if fb else (separation * 2.0 if fa else separation))
 
 var _dbg_ov = OS.get_environment("DBG_OVERLAP") != ""
 var _ov_n = 0
@@ -545,20 +1017,20 @@ func _free_push(pos: Vector3, off: Vector3) -> Vector3:
 		var q = pos + o
 		var tx = int(floor(q.x)); var tz = int(floor(q.z))
 		if tx == int(floor(pos.x)) and tz == int(floor(pos.z)): return o
-		if sim.walk(tx, tz) and sim.roomAt(tx, tz) == r0:
-			var it = item_at_tile(tx, tz)
-			if it == null or it.get("soft"): return o
+		if not nav_blocked(tx, tz) and sim.roomAt(tx, tz) == r0:
+			var mid: Vector3 = (pos + q) * .5
+			if not nav_blocked(floori(mid.x), floori(mid.z)): return o
 	return Vector3.ZERO
 
-var _tall = 1.0
 var audit_all = false   # debug audit: every puppet visible + full-rate animation
+var distant_animation_step := 3
 var _lab_zoom = -1.0
 func _scale_labels(zoom: float) -> void:
 	# room names keep a readable, constant on-screen size (portrait: zoom = visible width in metres)
 	if absf(zoom - _lab_zoom) < 0.05: return
 	_lab_zoom = zoom
 	var ps = clampf(zoom * 0.0007, 0.002, 0.02)
-	var ps_wall = minf(ps, 0.016)
+	var ps_wall = minf(ps * 0.82, 0.013)
 	for k in labels:
 		var l = labels[k]
 		if is_instance_valid(l):
@@ -568,27 +1040,375 @@ func _scale_labels(zoom: float) -> void:
 				if tw > l.get_meta("maxw"): l.pixel_size = ps_wall * l.get_meta("maxw") / tw
 				l.position.y = float(l.get_meta("hb")) + maxf(0.12, l.get_aabb().size.y / 2.0)
 
-func _sync_one(e: Dictionary, staff: bool, gdt: float, seen: Dictionary, focus: Vector3, zoom: float) -> void:
+func _sync_one(e: Dictionary, staff: bool, gdt: float, seen: Dictionary, focus: Vector3, zoom: float, camera_space: Transform3D, half_view: Vector2) -> void:
 	var id: int = e.id
-	seen[id] = true
 	var p: CharPuppet = puppets.get(id)
-	if p != null and not staff and (e.get("healed") == true) != p.healed_look:
-		# healed: back to a plain patient (no symptoms), as 45.x mkPat(p.healed)
+	var position_on_map := Vector3(float(e.x) + .5, 0.0, float(e.y) + .5)
+	var local := camera_space * position_on_map
+	# Retain actors farther from the edge than the distance needed to load them.
+	# This avoids re-creating models on small camera pans.
+	var margin := 2.5 if p == null else 4.5
+	if absf(local.x) > half_view.x + margin or absf(local.y) > half_view.y + margin:
+		if p != null: p.hide()
+		return
+	seen[id] = true
+	var new_puppet := p == null
+	if staff and p != null:
+		_staff_department(p, e)
+		var duty := _staff_vis_role(e)
+		if p.get_meta("vis_role", "") != duty:
+			p.set_meta("vis_role", duty)
+			p.set_duty_uniform(duty)
+	var symptom: String = "" if e.get("healed") or (e.get("vip") and OS.get_environment("LOOK_GLB").is_empty()) else str(e.get("dis", ""))
+	var look_changed: bool = not staff and p != null and (p.dis_k != symptom or (e.get("healed") == true) != p.healed_look)
+	if p != null and look_changed:
+		e.erase("appearance_dirty")
+		# healed or mutated/unmasked: rebuild puppet in-place
 		var pos = p.position; var ry = p.rotation.y
-		p.queue_free(); puppets.erase(id)
+		var old := p
+		old.hide(); old.queue_free()
 		p = _make_puppet(e, staff); puppets[id] = p
 		p.position = pos; p.rotation.y = ry
+		p.nav_pos = old.nav_pos
+		p.sep_off = old.sep_off
+		p._prev_tgt = old._prev_tgt
+		new_puppet = true
+
 	if p == null:
 		p = _make_puppet(e, staff)
 		puppets[id] = p
-	var d = Vector2(float(e.x) - focus.x, float(e.y) - focus.z).length()
-	var vis = d < zoom * 1.6 * _tall or audit_all
-	p.visible = vis
-	p.lod_every = 1 if (d < zoom * 0.7 or audit_all) else (2 if vis else 8)
-	p.sync(sim, e, gdt, self)
+		p.position = position_on_map
+		p.rotation.y = float(e.yaw) if e.get("yaw") != null else CharPuppet.dir_yaw(e.get("dir"))
+	var moved_by_claw := int(e.get("drop_revision", 0))
+	if staff and int(p.get_meta("drop_revision", 0)) != moved_by_claw:
+		p.set_meta("drop_revision", moved_by_claw)
+		p.position = position_on_map
+		p.nav_pos = null
+		p.nav_pts.clear()
+		p.sep_off = Vector3.ZERO
+		p._prev_tgt = Vector3.INF
+	var d := Vector2(position_on_map.x - focus.x, position_on_map.z - focus.z).length()
+	p.visible = true
+	if audit_all or d < zoom * .62:
+		p.lod_every = 1
+	elif d < zoom * .91 or (distant_animation_step == 3 and puppets.size() <= 22):
+		p.lod_every = 2
+	else:
+		p.lod_every = distant_animation_step
+	# Camera culling and new entities still work on pause; existing poses,
+	# route progress and separation offsets do not advance.
+	if gdt > 0.0 or new_puppet:
+		p.previous_visual_position = p.position
+		p.previous_walk_position = p._prev_tgt if p._prev_tgt.is_finite() else p.position - p.sep_off
+		p.sync(sim, e, gdt, self)
 
 func _sync_labels() -> void:
 	pass
+
+const HEATMAP_MODES := ["", "comfort", "hygiene", "queues", "temp"]
+const HEATMAP_TITLES := {"": "Выкл", "comfort": "Уют", "hygiene": "Чистота", "queues": "Очереди", "temp": "Темп."}
+
+func cycle_heatmap() -> String:
+	var idx := HEATMAP_MODES.find(heatmap_mode)
+	set_heatmap(HEATMAP_MODES[(idx + 1) % HEATMAP_MODES.size()])
+	return heatmap_mode
+
+func set_heatmap(mode: String) -> void:
+	heatmap_mode = mode if HEATMAP_TITLES.has(mode) else ""
+	_heat_t = 0.0
+	if heatmap_mode == "" and heatmap_mm:
+		heatmap_mm.visible = false
+		heatmap_mm.multimesh.instance_count = 0
+	else:
+		_rebuild_heatmap()
+
+func _sync_heatmap(gdt: float) -> void:
+	if heatmap_mm == null: return
+	if heatmap_mode == "":
+		if heatmap_mm.visible: heatmap_mm.visible = false
+		return
+	_heat_t -= maxf(gdt, 0.016)
+	if _heat_t <= 0.0:
+		_heat_t = 0.35
+		_rebuild_heatmap()
+
+func _rebuild_heatmap() -> void:
+	if sim == null or sim.S.is_empty() or heatmap_mm == null: return
+	var W: int = sim.S.w
+	var H: int = sim.S.h
+	var cells: Array = []
+	for y in range(0, H - 1):
+		for x in range(0, W):
+			if sim.isHole(x, y): continue
+			var r = sim.roomAt(x, y)
+			if r != null and sim.isWall(r, x, y): continue
+			var col := Color(0, 0, 0, 0)
+			match heatmap_mode:
+				"comfort":
+					if r != null:
+						var tier := int(r.get("tier", 0))
+						var k_rm := clampf(0.35 + tier * 0.32, 0.0, 1.0)
+						col = Color(0.86, 0.36, 0.24, 0.34).lerp(Color(0.18, 0.86, 0.46, 0.40), k_rm)
+					else:
+						var c_val: float = sim.comfortAt(x, y)
+						var kc := clampf(c_val / 6.0, 0.0, 1.0)
+						col = Color(0.90, 0.26, 0.22, 0.38).lerp(Color(0.16, 0.85, 0.44, 0.40), kc)
+				"hygiene":
+					var dirt := 0.0
+					if r != null and r.type == "toilet" and r.get("dirty"):
+						dirt = 1.0
+					for l in sim.S.litter:
+						var dl := absf(float(l.x) - float(x)) + absf(float(l.y) - float(y))
+						if dl <= 2.5: dirt = maxf(dirt, (1.0 - dl / 3.0) * (1.0 if l.get("v") else 0.75))
+					for it in sim.S.items:
+						if it.type == "bin" and float(it.get("fill", 0)) >= 60.0 and absi(int(it.x) - x) + absi(int(it.y) - y) <= 2:
+							dirt = maxf(dirt, 0.65)
+					col = Color(0.18, 0.82, 0.45, 0.30).lerp(Color(0.95, 0.20, 0.16, 0.54), clampf(dirt, 0.0, 1.0))
+				"queues":
+					var load_v := 0.0
+					if r != null:
+						load_v = float(r.queue.size()) / maxf(1.0, sim.rCap(r))
+					else:
+						for rm in sim.S.rooms:
+							var dr: Dictionary = sim.doorOut(rm)
+							var dd := absi(int(dr.x) - x) + absi(int(dr.y) - y)
+							if dd <= 3:
+								load_v = maxf(load_v, float(rm.queue.size()) / maxf(1.0, sim.rCap(rm)) * (1.0 - dd * 0.2))
+					var kq := clampf(load_v / 6.0, 0.0, 1.0)
+					col = Color(0.20, 0.80, 0.48, 0.28).lerp(Color(0.96, 0.22, 0.18, 0.54), kq)
+				"temp":
+					var tc := Wave3Systems.temp_at(sim, x, y)
+					if tc < 20.5:
+						var kt := clampf((20.5 - tc) / 6.5, 0.0, 1.0)
+						col = Color(0.20, 0.82, 0.48, 0.28).lerp(Color(0.22, 0.58, 0.96, 0.48), kt)
+					else:
+						var kh := clampf((tc - 21.5) / 8.0, 0.0, 1.0)
+						col = Color(0.20, 0.82, 0.48, 0.28).lerp(Color(0.96, 0.36, 0.16, 0.50), kh)
+			if col.a > 0.01:
+				cells.append([Vector3(float(x) + 0.5, 0.028, float(y) + 0.5), col])
+	var mm: MultiMesh = heatmap_mm.multimesh
+	mm.instance_count = cells.size()
+	for i in cells.size():
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, cells[i][0]))
+		mm.set_instance_color(i, cells[i][1])
+	heatmap_mm.visible = not cells.is_empty()
+
+func _machine_anchor(r: Dictionary) -> Vector3:
+	var m_info = machine_of(r.id, ["pumpmachine", "inflator", "elchair", "scanner", "xray", "dnaseq", "rebootpod", "shelf"])
+	if m_info != null and is_instance_valid(m_info.piv):
+		return Vector3(m_info.piv.global_position.x, 0.0, m_info.piv.global_position.z)
+	return Vector3(float(r.x) + float(r.w) * 0.5, 0.0, float(r.y) + float(r.h) * 0.5)
+
+func _sync_machine_wear(gdt: float) -> void:
+	if sim == null or sim.S.is_empty(): return
+	if _wear_mesh == null:
+		_wear_mesh = SphereMesh.new(); _wear_mesh.radius = 0.055; _wear_mesh.height = 0.10; _wear_mesh.radial_segments = 6; _wear_mesh.rings = 3
+		_wear_smoke_mat = Geo.mat(Color(0.28, 0.28, 0.30, 0.65), 0.85); _wear_smoke_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_wear_spark_mat = Geo.mat(Color(0.98, 0.52, 0.14, 0.88), 0.35); _wear_spark_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_wear_spark_mat.emission_enabled = true; _wear_spark_mat.emission = Color(1.0, 0.48, 0.10); _wear_spark_mat.emission_energy_multiplier = 1.4
+
+	var live_beacons := {}
+	var live_repairs := {}
+	var fixing_rids := {}
+	for h in sim.S.staff:
+		if str(h.get("type", "")) == "handyman" and str(h.get("state", "")) in ["do", "fix"]:
+			var tk = h.get("task")
+			if tk is Dictionary and (str(tk.get("k", "")) == "fix" or str(h.get("state", "")) == "fix") and tk.get("o") != null:
+				fixing_rids[int(tk.get("o", -1))] = h
+
+	var t_now: float = Time.get_ticks_msec() / 1000.0
+	for r in sim.S.rooms:
+		if r.get("par") or not sim.drm(r.type).get("machine"): continue
+		var rid: int = int(r.id)
+		var cond: float = float(r.get("cond", 100.0))
+		var anchor: Vector3 = _machine_anchor(r)
+		if cond < 40.0:
+			live_beacons[rid] = true
+			var bnode: Node3D = wear_beacons.get(rid)
+			if bnode == null or not is_instance_valid(bnode):
+				bnode = Node3D.new()
+				var bmat := Geo.mat(Color("#ff3b24"), 0.2)
+				bmat.emission_enabled = true; bmat.emission = Color("#ff3b24"); bmat.emission_energy_multiplier = 1.6
+				var bm := Geo.sphere(bnode, 0.085, bmat, Vector3(0.0, 1.78, 0.0), 0.9)
+				bm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				bnode.set_meta("bm", bmat)
+				dyn_root.add_child(bnode)
+				wear_beacons[rid] = bnode
+			bnode.position = anchor
+			var bscale: float = 1.48 if (cam != null and cam.size > 40.0) else 1.0
+			bnode.scale = Vector3.ONE * bscale
+			var bm_mat: StandardMaterial3D = bnode.get_meta("bm")
+			var blink_hz: float = 11.0 if cond <= 20.0 else 5.2
+			var pulse: float = 0.4 + 1.9 * absf(sin(t_now * blink_hz + float(rid)))
+			bm_mat.emission = Color("#ff2a1a") if cond <= 20.0 else Color("#ff9d2e")
+			bm_mat.albedo_color = bm_mat.emission
+			bm_mat.emission_energy_multiplier = pulse
+		if fixing_rids.has(rid):
+			live_repairs[rid] = true
+			var rnode: Node3D = repair_nodes.get(rid)
+			if rnode == null or not is_instance_valid(rnode):
+				rnode = Node3D.new()
+				var panel_m := Geo.mat(Color("#9aa8b2"), 0.35, 0.72)
+				var inner_m := Geo.mat(Color("#253038"), 0.65)
+				var box_red := Geo.mat(Color("#c94132"), 0.52)
+				var grip_m := Geo.mat(Color("#22252a"), 0.75)
+				# Open hinged service hatch + red toolbox next to the machine
+				Geo.box(rnode, Vector3(0.36, 0.36, 0.04), inner_m, Vector3(0.0, 0.62, 0.46), 0.005, false)
+				var door_h := Geo.box(rnode, Vector3(0.34, 0.34, 0.03), panel_m, Vector3(-0.22, 0.62, 0.62), 0.005, false)
+				door_h.rotation.y = -0.95
+				Geo.box(rnode, Vector3(0.34, 0.16, 0.20), box_red, Vector3(0.46, 0.08, 0.48), 0.015, false)
+				Geo.box(rnode, Vector3(0.18, 0.04, 0.04), grip_m, Vector3(0.46, 0.18, 0.48), 0.008, false)
+				for mi_r in rnode.find_children("*", "MeshInstance3D", true, false):
+					mi_r.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				dyn_root.add_child(rnode)
+				repair_nodes[rid] = rnode
+			rnode.position = anchor
+
+	for k_b in wear_beacons.keys():
+		if not live_beacons.has(k_b):
+			if is_instance_valid(wear_beacons[k_b]): wear_beacons[k_b].queue_free()
+			wear_beacons.erase(k_b)
+	for k_r in repair_nodes.keys():
+		if not live_repairs.has(k_r):
+			if is_instance_valid(repair_nodes[k_r]): repair_nodes[k_r].queue_free()
+			repair_nodes.erase(k_r)
+
+	if gdt <= 0.0: return
+	_wear_t -= gdt
+	if _wear_t > 0.0: return
+	_wear_t = 0.42
+	for r in sim.S.rooms:
+		if r.get("par") or not sim.drm(r.type).get("machine"): continue
+		var cond: float = float(r.get("cond", 100.0))
+		if cond > 45.0: continue
+		var anchor2: Vector3 = _machine_anchor(r)
+		var is_spark: bool = (cond <= 25.0 and randf() < 0.55) or (fixing_rids.has(int(r.id)) and randf() < 0.45)
+		var mi := MeshInstance3D.new(); mi.mesh = _wear_mesh
+		mi.material_override = _wear_spark_mat if is_spark else _wear_smoke_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dyn_root.add_child(mi)
+		mi.global_position = anchor2 + Vector3(randf_range(-0.24, 0.24), 1.12, randf_range(-0.24, 0.24))
+		_fx.append({"n": mi, "t": 0.0, "v": Vector3(randf_range(-0.65, 0.65), 2.05, randf_range(-0.65, 0.65)), "life": 0.72})
+
+func _sync_ruins(gdt: float) -> void:
+	if sim == null or sim.S.is_empty(): return
+	var ruins: Array = sim.S.get("ruins", [])
+	var live := {}
+	for rn in ruins:
+		var rid: int = int(rn.get("id", -1))
+		live[rid] = true
+		var node: Node3D = ruin_nodes.get(rid)
+		if node == null or not is_instance_valid(node):
+			node = Node3D.new()
+			var rw: float = float(rn.get("w", 3))
+			var rh: float = float(rn.get("h", 3))
+			var cx: float = float(rn.get("x", 0)) + rw * 0.5
+			var cz: float = float(rn.get("y", 0)) + rh * 0.5
+			var scorch_m := Geo.mat(Color(0.18, 0.17, 0.16, 0.88), 0.95)
+			scorch_m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+			var char_m := Geo.mat(Color("#2d2c2e"), 0.85, 0.25)
+			var ylw_m := Geo.mat(Color("#e8a928"), 0.55)
+			var blk_m := Geo.mat(Color("#242428"), 0.75)
+			# Scorched slab on floor + knocked-over charred chassis + 4 corner safety cones
+			Geo.box(node, Vector3(maxf(1.4, rw - 1.3), 0.024, maxf(1.4, rh - 1.3)), scorch_m, Vector3(0.0, 0.014, 0.0), 0.008, false)
+			var hull := Geo.box(node, Vector3(0.86, 0.52, 0.72), char_m, Vector3(0.0, 0.28, 0.0), 0.04, false)
+			hull.rotation = Vector3(0.16, 0.38, -0.22)
+			var drum := Geo.cyl(node, 0.16, 0.18, 0.56, char_m, Vector3(-0.48, 0.20, 0.26), 10)
+			drum.rotation = Vector3(1.15, 0.4, 0.3)
+			for sx in [-1.0, 1.0]:
+				for sz in [-1.0, 1.0]:
+					var bx: float = sx * (rw * 0.5 - 0.85)
+					var bz: float = sz * (rh * 0.5 - 0.85)
+					Geo.cyl(node, 0.055, 0.085, 0.42, ylw_m, Vector3(bx, 0.21, bz), 8)
+					Geo.cyl(node, 0.068, 0.074, 0.10, blk_m, Vector3(bx, 0.10, bz), 8)
+			var lbl := Label3D.new()
+			lbl.font = UIKit.font_800
+			lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			lbl.font_size = 34
+			lbl.pixel_size = 0.0046
+			lbl.outline_size = 10
+			lbl.outline_modulate = Color("#241210")
+			lbl.modulate = Color("#ffd5a6")
+			var rname: String = str(sim.drm(str(rn.get("type", ""))).get("name", "Кабинет"))
+			lbl.text = "💥 %s\nВосстановить: $%d" % [rname, int(rn.get("rebuild_cost", 500))]
+			lbl.position = Vector3(0.0, 1.25, 0.0)
+			node.set_meta("lbl", lbl)
+			node.add_child(lbl)
+			for mi_z in node.find_children("*", "MeshInstance3D", true, false):
+				mi_z.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			node.position = Vector3(cx, 0.0, cz)
+			dyn_root.add_child(node)
+			ruin_nodes[rid] = node
+		var rl_lbl = node.get_meta("lbl", null)
+		if rl_lbl is Label3D:
+			var rzoom: float = float(cam.size) if cam != null else 24.0
+			rl_lbl.pixel_size = clampf(0.0046 + maxf(0.0, rzoom - 30.0) * 0.00024, 0.0046, 0.0092)
+		if gdt > 0.0 and randf() < gdt * 2.2 and _wear_mesh != null:
+			var sm_mi := MeshInstance3D.new(); sm_mi.mesh = _wear_mesh
+			sm_mi.material_override = _wear_smoke_mat
+			sm_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			dyn_root.add_child(sm_mi)
+			sm_mi.global_position = node.position + Vector3(randf_range(-0.35, 0.35), 0.45, randf_range(-0.35, 0.35))
+			_fx.append({"n": sm_mi, "t": 0.0, "v": Vector3(randf_range(-0.18, 0.18), 1.35, randf_range(-0.18, 0.18)), "life": 0.95, "float_up": true})
+	for old_id in ruin_nodes.keys():
+		if not live.has(old_id):
+			if is_instance_valid(ruin_nodes[old_id]): ruin_nodes[old_id].queue_free()
+			ruin_nodes.erase(old_id)
+
+func spawn_explosion_fx(cx: float, cz: float) -> void:
+	if _wear_mesh == null:
+		_wear_mesh = SphereMesh.new(); _wear_mesh.radius = 0.055; _wear_mesh.height = 0.10; _wear_mesh.radial_segments = 6; _wear_mesh.rings = 3
+		_wear_smoke_mat = Geo.mat(Color(0.28, 0.28, 0.30, 0.65), 0.85); _wear_smoke_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	var blast_m := Geo.mat(Color("#ff7426"), 0.3)
+	blast_m.emission_enabled = true; blast_m.emission = Color("#ff5210"); blast_m.emission_energy_multiplier = 2.0
+	for i in 14:
+		var mi := MeshInstance3D.new(); mi.mesh = _wear_mesh
+		mi.material_override = blast_m if i < 8 else _wear_smoke_mat
+		mi.scale = Vector3.ONE * (2.1 if i < 6 else 1.4)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dyn_root.add_child(mi)
+		mi.global_position = Vector3(cx + randf_range(-0.35, 0.35), 0.75, cz + randf_range(-0.35, 0.35))
+		var ang := TAU * float(i) / 14.0
+		_fx.append({"n": mi, "t": 0.0, "v": Vector3(cos(ang) * randf_range(1.2, 2.6), randf_range(2.2, 4.2), sin(ang) * randf_range(1.2, 2.6)), "life": 0.95})
+
+func _sync_ghosts(_gdt: float) -> void:
+	if sim == null or sim.S.is_empty(): return
+	var ghosts: Array = sim.S.get("ghosts", [])
+	if ghosts.is_empty() and ghost_nodes.is_empty(): return
+	if _ghost_body_mesh == null:
+		_ghost_body_mesh = SphereMesh.new(); _ghost_body_mesh.radius = 0.26; _ghost_body_mesh.height = 0.62; _ghost_body_mesh.radial_segments = 12; _ghost_body_mesh.rings = 6
+		_ghost_tail_mesh = CylinderMesh.new(); _ghost_tail_mesh.top_radius = 0.24; _ghost_tail_mesh.bottom_radius = 0.05; _ghost_tail_mesh.height = 0.46; _ghost_tail_mesh.radial_segments = 10; _ghost_tail_mesh.rings = 1
+		_ghost_eye_mesh = SphereMesh.new(); _ghost_eye_mesh.radius = 0.035; _ghost_eye_mesh.height = 0.07; _ghost_eye_mesh.radial_segments = 6; _ghost_eye_mesh.rings = 3
+		_ghost_mat = Geo.mat(Color(0.56, 0.96, 1.0, 0.58), 0.25)
+		_ghost_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ghost_mat.emission_enabled = true; _ghost_mat.emission = Color(0.32, 0.88, 0.96); _ghost_mat.emission_energy_multiplier = 1.15
+		_ghost_eye_mat = Geo.mat(Color(0.05, 0.12, 0.16), 0.2)
+	var live := {}
+	var t_sec := Time.get_ticks_msec() / 1000.0
+	for g in ghosts:
+		var gid: int = int(g.id)
+		live[gid] = true
+		var node: Node3D = ghost_nodes.get(gid)
+		if node == null or not is_instance_valid(node):
+			node = Node3D.new()
+			var head_mi := MeshInstance3D.new(); head_mi.mesh = _ghost_body_mesh; head_mi.material_override = _ghost_mat; head_mi.position = Vector3(0, 1.12, 0); head_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var tail_mi := MeshInstance3D.new(); tail_mi.mesh = _ghost_tail_mesh; tail_mi.material_override = _ghost_mat; tail_mi.position = Vector3(0, 0.72, 0); tail_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			node.add_child(head_mi); node.add_child(tail_mi)
+			for sx in [-1.0, 1.0]:
+				var eye := MeshInstance3D.new(); eye.mesh = _ghost_eye_mesh; eye.material_override = _ghost_eye_mat
+				eye.position = Vector3(sx * 0.085, 1.18, 0.22); eye.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				node.add_child(eye)
+			dyn_root.add_child(node)
+			ghost_nodes[gid] = node
+		var bob := sin(t_sec * 3.4 + float(gid)) * 0.11
+		node.position = Vector3(float(g.x) + 0.5, 0.14 + bob, float(g.y) + 0.5)
+		var dx := float(g.tx) - float(g.x); var dy := float(g.ty) - float(g.y)
+		if absf(dx) + absf(dy) > 0.05:
+			node.rotation.y = atan2(dx, dy)
+	for gid in ghost_nodes.keys():
+		if not live.has(gid):
+			if is_instance_valid(ghost_nodes[gid]): ghost_nodes[gid].queue_free()
+			ghost_nodes.erase(gid)
 
 # ---------- room machine animation (port of r3d animRooms) ----------
 var room_k = {}       # room id -> target k this frame (from patients in treatment)
@@ -616,6 +1436,10 @@ func _tick_emotes(gdt: float) -> void:
 		var m = emotes[i]
 		if not is_instance_valid(m.n):
 			emotes.remove_at(i); continue
+		if m.has("story"):
+			if not DisCue.StorySymptoms.tick_effect(m, gdt):
+				m.n.queue_free(); emotes.remove_at(i)
+			continue
 		m.t += gdt
 		m.n.position.y += gdt * 0.5
 		m.n.modulate.a = clampf(2.0 - m.t, 0.0, 1.0)
@@ -634,7 +1458,181 @@ func on_died(id) -> void:
 			q.shock_at = body.position
 
 func on_healed(id) -> void:
-	if puppets.has(id): _emote(puppets[id].position, "💚")
+	if not puppets.has(id): return
+	var p: CharPuppet = puppets[id]
+	var effect := DisCue.StorySymptoms.cure_effect(self, p)
+	if effect.is_empty(): _emote(p.position, "💚")
+	else: emotes.append(effect)
+	spawn_confetti(p.position)
+
+func spawn_confetti(at: Vector3) -> void:
+	if _wear_mesh == null:
+		_wear_mesh = SphereMesh.new(); _wear_mesh.radius = 0.045; _wear_mesh.height = 0.08; _wear_mesh.radial_segments = 6; _wear_mesh.rings = 3
+	var cols := [Color("#54d990"), Color("#ffd15c"), Color("#5ec4ff"), Color("#ff85a2")]
+	for i in 10:
+		var mi := MeshInstance3D.new(); mi.mesh = _wear_mesh
+		mi.material_override = Geo.mat(cols[i % cols.size()], 0.45)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dyn_root.add_child(mi)
+		mi.global_position = at + Vector3(0, 1.65, 0)
+		var ang := TAU * float(i) / 10.0
+		_fx.append({"n": mi, "t": 0.0, "v": Vector3(cos(ang) * 1.1, randf_range(1.6, 2.8), sin(ang) * 1.1), "life": 0.95})
+
+func spawn_sneeze_fx(x: float, y: float) -> void:
+	if _wear_mesh == null:
+		_wear_mesh = SphereMesh.new(); _wear_mesh.radius = 0.055; _wear_mesh.height = 0.10; _wear_mesh.radial_segments = 6; _wear_mesh.rings = 3
+	var sneeze_mat := Geo.mat(Color(0.46, 0.88, 0.26, 0.72), 0.65)
+	sneeze_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	for i in 8:
+		var mi := MeshInstance3D.new(); mi.mesh = _wear_mesh
+		mi.material_override = sneeze_mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dyn_root.add_child(mi)
+		mi.global_position = Vector3(x + 0.5, 1.45, y + 0.5)
+		var ang := TAU * float(i) / 8.0
+		_fx.append({"n": mi, "t": 0.0, "v": Vector3(cos(ang) * 0.95, randf_range(0.4, 1.1), sin(ang) * 0.95), "life": 0.85})
+
+func spawn_hearts_fx(x: float, y: float, count := 5) -> void:
+	var cols := [Color("#ff527b"), Color("#ff82a9"), Color("#ff2e63"), Color("#ffa8c5")]
+	var hm := SphereMesh.new(); hm.radius = 0.068; hm.height = 0.12; hm.radial_segments = 8; hm.rings = 4
+	for i in count:
+		var mi := MeshInstance3D.new(); mi.mesh = hm
+		var mat := Geo.mat(cols[i % cols.size()], 0.35)
+		mat.emission_enabled = true; mat.emission = cols[i % cols.size()] * 0.65
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		dyn_root.add_child(mi)
+		var ang := TAU * float(i) / float(maxi(1, count))
+		mi.global_position = Vector3(x + 0.5 + cos(ang) * 0.22, 1.55 + float(i % 3) * 0.12, y + 0.5 + sin(ang) * 0.22)
+		_fx.append({"n": mi, "t": -float(i) * 0.07, "v": Vector3(cos(ang) * 0.35, 2.35 + float(i % 2) * 0.4, sin(ang) * 0.35), "life": 0.95, "float_up": true})
+
+func _sync_tryst_scene(_gdt: float) -> void:
+	if sim == null or sim.S.is_empty(): return
+	var tr = sim.S.get("tryst_scene")
+	if not (tr is Dictionary) or tr.get("phase") != "active":
+		if tryst_node != null and is_instance_valid(tryst_node):
+			tryst_node.queue_free()
+		tryst_node = null
+		return
+	var a = sim.staff_by_id(tr.get("a"))
+	var b = sim.staff_by_id(tr.get("b"))
+	var sr = sim.room_by_id(tr.get("room"))
+	if a == null or b == null or sr == null:
+		if tryst_node != null and is_instance_valid(tryst_node): tryst_node.queue_free()
+		tryst_node = null
+		return
+	var inside: bool = sim.roomAt(roundi(float(a.x)), roundi(float(a.y))) == sr and sim.roomAt(roundi(float(b.x)), roundi(float(b.y))) == sr
+	if not inside:
+		if tryst_node != null and is_instance_valid(tryst_node): tryst_node.visible = false
+		return
+	if tryst_node == null or not is_instance_valid(tryst_node):
+		tryst_node = Node3D.new()
+		var frame_m := Geo.mat(Color("#7a5234"), 0.55)
+		var cloth_a := Geo.mat(Color("#f7d6de"), 0.72)
+		var cloth_b := Geo.mat(Color("#fff5eb"), 0.72)
+		# Cute 3-panel folding medical privacy screen shaking in front of the couple!
+		for pi in 3:
+			var px: float = (float(pi) - 1.0) * 0.42
+			var panel_n := Node3D.new()
+			panel_n.position = Vector3(px, 0.0, 0.36 + (0.06 if pi == 1 else 0.0))
+			panel_n.rotation.y = (float(pi) - 1.0) * -0.26
+			Geo.box(panel_n, Vector3(0.40, 1.24, 0.04), frame_m, Vector3(0, 0.66, 0), 0.01, false)
+			Geo.box(panel_n, Vector3(0.34, 1.08, 0.05), cloth_a if pi % 2 == 0 else cloth_b, Vector3(0, 0.68, 0), 0.008, false)
+			tryst_node.add_child(panel_n)
+		var sign_l := Label3D.new()
+		sign_l.font = UIKit.font_800
+		sign_l.text = "ЗАНЯТО"
+		sign_l.font_size = 44
+		sign_l.pixel_size = 0.0075
+		sign_l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		sign_l.modulate = Color("#ffd9e4")
+		sign_l.outline_size = 12
+		sign_l.outline_modulate = Color("#4a1525")
+		sign_l.position = Vector3(0, 2.15, 0.25)
+		tryst_node.add_child(sign_l)
+		dyn_root.add_child(tryst_node)
+	tryst_node.visible = true
+	var t_ms: float = Time.get_ticks_msec() / 1000.0
+	var cx: float = (float(a.x) + float(b.x)) * 0.5 + 0.5
+	var cz: float = (float(a.y) + float(b.y)) * 0.5 + 0.5
+	var shake_x: float = sin(t_ms * 26.0) * 0.045
+	tryst_node.position = Vector3(cx + shake_x, 0.0, cz)
+	tryst_node.rotation.z = sin(t_ms * 22.0) * 0.055
+
+func spawn_thrown_prop(sx: float, sy: float, tx: float, ty: float, prop_kind: String, victim_id: int) -> void:
+	var n := Node3D.new()
+	match prop_kind:
+		"boot":
+			var bm := Geo.mat(Color("#5c361e"), 0.55)
+			var sole_m := Geo.mat(Color("#221b18"), 0.75)
+			Geo.box(n, Vector3(0.16, 0.28, 0.16), bm, Vector3(0, 0.08, 0), 0.02, false)
+			Geo.box(n, Vector3(0.17, 0.12, 0.30), bm, Vector3(0, -0.04, 0.07), 0.02, false)
+			Geo.box(n, Vector3(0.18, 0.04, 0.32), sole_m, Vector3(0, -0.11, 0.07), 0.01, false)
+		"mug":
+			var cm := Geo.mat(Color("#f7f4ec"), 0.3)
+			var cof := Geo.mat(Color("#4a2916"), 0.25)
+			Geo.cyl(n, 0.10, 0.09, 0.22, cm, Vector3.ZERO, 12)
+			Geo.cyl(n, 0.085, 0.085, 0.03, cof, Vector3(0, 0.10, 0), 10)
+			Geo.box(n, Vector3(0.04, 0.14, 0.07), cm, Vector3(0.11, 0.0, 0), 0.01, false)
+		"pillow":
+			var pm := Geo.mat(Color("#fff5f8"), 0.78)
+			Geo.box(n, Vector3(0.36, 0.14, 0.28), pm, Vector3.ZERO, 0.05, false)
+		"wrench":
+			var wm := Geo.mat(Color("#9aa8b2"), 0.28, 0.75)
+			Geo.box(n, Vector3(0.07, 0.36, 0.04), wm, Vector3.ZERO, 0.01, false)
+			Geo.box(n, Vector3(0.16, 0.10, 0.05), wm, Vector3(0, 0.17, 0), 0.01, false)
+		_:
+			var slm := Geo.mat(Color("#e85d75"), 0.6)
+			Geo.box(n, Vector3(0.15, 0.08, 0.30), slm, Vector3.ZERO, 0.03, false)
+	dyn_root.add_child(n)
+	var p0 := Vector3(sx + 0.5, 1.25, sy + 0.5)
+	var p1 := Vector3(tx + 0.5, 1.32, ty + 0.5)
+	n.global_position = p0
+	projectiles.append({
+		"n": n,
+		"p0": p0,
+		"p1": p1,
+		"t": 0.0,
+		"dur": 0.44,
+		"victim": victim_id,
+	})
+
+func _tick_projectiles(gdt: float) -> void:
+	for i in range(projectiles.size() - 1, -1, -1):
+		var pr: Dictionary = projectiles[i]
+		var node: Node3D = pr.get("n")
+		if node == null or not is_instance_valid(node):
+			projectiles.remove_at(i)
+			continue
+		pr.t = float(pr.t) + gdt
+		var dur: float = maxf(0.15, float(pr.dur))
+		var u: float = clampf(float(pr.t) / dur, 0.0, 1.0)
+		var p0: Vector3 = pr.p0
+		var p1: Vector3 = pr.p1
+		var vid: int = int(pr.get("victim", -1))
+		if puppets.has(vid) and is_instance_valid(puppets[vid]):
+			p1 = puppets[vid].global_position + Vector3(0, 1.28, 0)
+		var cur: Vector3 = p0.lerp(p1, u) + Vector3(0, sin(u * PI) * 1.15, 0)
+		node.global_position = cur
+		node.rotation = Vector3(u * 14.0, u * 7.5, u * 9.0)
+		if u >= 1.0:
+			if puppets.has(vid) and is_instance_valid(puppets[vid]):
+				var vp: CharPuppet = puppets[vid]
+				vp.shock_t = 1.45
+				vp.shock_at = p0
+			# Comic star burst on impact!
+			var star_mat := Geo.mat(Color("#ffd644"), 0.35)
+			star_mat.emission_enabled = true; star_mat.emission = Color("#ffaa22") * 0.8
+			var sm := SphereMesh.new(); sm.radius = 0.055; sm.height = 0.10; sm.radial_segments = 6; sm.rings = 3
+			for k in 8:
+				var mi := MeshInstance3D.new(); mi.mesh = sm; mi.material_override = star_mat
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				dyn_root.add_child(mi)
+				mi.global_position = p1
+				var ang := TAU * float(k) / 8.0
+				_fx.append({"n": mi, "t": 0.0, "v": Vector3(cos(ang) * 1.6, randf_range(0.8, 2.2), sin(ang) * 1.6), "life": 0.55})
+			node.queue_free()
+			projectiles.remove_at(i)
 
 func machine_of(rid, keys: Array):
 	if wb == null or not wb.items_nodes.has(rid): return null
@@ -682,37 +1680,104 @@ func _anim_rooms(gdt: float) -> void:
 	if wb == null: return
 	anim_t += gdt
 	for rid in wb.parts:
-		var P = wb.parts[rid]
+		var P: Dictionary = wb.parts[rid]
 		if P.is_empty(): continue
 		var a = room_k.get(rid)
-		var k = a.k if a else 0.0
-		var kk = k if (a and a.d) else lerpf(room_kk.get(rid, 0.0), k, minf(1.0, gdt * 4.0))
+		var k: float = float(a.k) if a != null else 0.0
+		var kk: float = k if (a != null and bool(a.d)) else lerpf(float(room_kk.get(rid, 0.0)), k, minf(1.0, gdt * 4.0))
 		room_kk[rid] = kk
-		var act = a != null
-		var now = anim_t * 1000.0
-		for name in P:
-			for mi in P[name]:
+		var act: bool = a != null and kk > 0.02
+		var now_ms: float = anim_t * 1000.0
+		for part_nm in P:
+			for mi in P[part_nm]:
+				if not is_instance_valid(mi): continue
 				var base: Transform3D = mi.get_meta("base_xf")
-				match name:
+				match str(part_nm):
 					"slide":
 						mi.global_transform = Transform3D(base.basis, base.origin - base.basis.z.normalized() * CharPuppet.SLIDE * kk)
 					"glow", "uv", "xglow":
 						var m = _own_mat(mi)
 						if m:
-							var e = .4 + ((.6 + .6 * sin(now / 120.0)) if act else 0.0)
-							if name == "uv": e = 1.6 if act else .3
-							if name == "xglow": e = (.8 + .4 * sin(now / 90.0)) if act else .2
+							var e: float = .4 + ((.6 + .6 * sin(now_ms / 120.0)) if act else 0.0)
+							if part_nm == "uv": e = 1.6 if act else .3
+							if part_nm == "xglow": e = (.8 + .4 * sin(now_ms / 90.0)) if act else .2
 							m.emission_energy_multiplier = e
 					"needle":
-						mi.global_transform = base * Transform3D(Basis(Vector3(0, 0, 1), sin(now / 200.0) * .9 if act else 0.0), Vector3.ZERO)
+						mi.global_transform = base * Transform3D(Basis(Vector3(0, 0, 1), sin(now_ms / 200.0) * .9 * kk if act else 0.0), Vector3.ZERO)
+					"piston":
+						mi.global_transform = Transform3D(base.basis, base.origin + Vector3(0.0, sin(anim_t * 9.5) * 0.085 * kk, 0.0))
+					"lever":
+						mi.global_transform = base * Transform3D(Basis(Vector3.RIGHT, sin(anim_t * 4.8) * 0.42 * kk), Vector3.ZERO)
+					"beacon":
+						var mb = _own_mat(mi)
+						if mb:
+							mb.emission_energy_multiplier = (0.75 + 1.55 * absf(sin(anim_t * 6.8))) if act else 0.10
+					"halo_bob":
+						var tilt: float = sin(anim_t * 4.4) * 0.06 * kk
+						mi.global_transform = Transform3D(base.basis.rotated(Vector3.RIGHT, tilt), base.origin + Vector3(0.0, sin(anim_t * 8.0) * 0.055 * kk, 0.0))
+					"tesla_orb":
+						var mo = _own_mat(mi)
+						if mo:
+							mo.emission_energy_multiplier = (0.55 + 2.35 * absf(sin(anim_t * 15.0 + float(mi.get_index())))) if act else 0.14
+					"scan_beam":
+						mi.global_transform = Transform3D(base.basis, base.origin + base.basis.z.normalized() * (sin(anim_t * 3.6) * 0.36 * kk))
+						var ms = _own_mat(mi)
+						if ms: ms.emission_energy_multiplier = 1.85 if act else 0.15
+					"xray_arm":
+						mi.global_transform = Transform3D(base.basis, base.origin + Vector3(0.0, sin(anim_t * 3.2) * 0.16 * kk, 0.0))
+					"centrifuge":
+						mi.global_transform = base * Transform3D(Basis(Vector3.UP, anim_t * 13.0 if act else 0.0), Vector3.ZERO)
+					"pod_ring":
+						mi.global_transform = Transform3D(base.basis, base.origin + Vector3(0.0, (0.42 + 0.42 * sin(anim_t * 3.6)) * kk, 0.0))
+						var mp = _own_mat(mi)
+						if mp: mp.emission_energy_multiplier = 1.95 if act else 0.18
+					"surg_lamp":
+						mi.global_transform = base * Transform3D(Basis(Vector3.RIGHT, sin(anim_t * 1.8) * 0.09 * kk), Vector3.ZERO)
+						var ml = _own_mat(mi)
+						if ml: ml.emission_energy_multiplier = 2.15 if act else 0.42
+					"prism_spin":
+						var rot_b: Basis = Basis(Vector3.UP, anim_t * 2.8 if act else 0.0) * Basis(Vector3.RIGHT, sin(anim_t * 1.9) * 0.35 if act else 0.0)
+						mi.global_transform = Transform3D(base.basis * rot_b, base.origin + Vector3(0.0, 0.04 * absf(sin(anim_t * 3.0)) * kk, 0.0))
+						var mpr = _own_mat(mi)
+						if mpr:
+							mpr.emission = Color.from_hsv(fmod(anim_t * 0.55, 1.0), 0.78, 1.0) if act else Color("#46d4ff")
+							mpr.emission_energy_multiplier = 2.1 if act else 0.25
 					"spark":
 						mi.visible = (not act) or randf() < .6
 					"podglass":
 						var m2 = _own_mat(mi)
-						if m2: m2.albedo_color.a = .25 + (.35 * absf(sin(now / 300.0)) if act else 0.0)
+						if m2: m2.albedo_color.a = .25 + (.35 * absf(sin(now_ms / 300.0)) if act else 0.0)
 					"fish":
-						mi.global_transform = Transform3D(base.basis, base.origin + base.basis.x.normalized() * sin(now / 900.0 + mi.get_index() * 2) * .12)
+						mi.global_transform = Transform3D(base.basis, base.origin + base.basis.x.normalized() * sin(now_ms / 900.0 + mi.get_index() * 2) * .12)
+		if act and gdt > 0.0 and rid is int and int(floor(anim_t * 2.0)) != int(floor((anim_t - gdt) * 2.0)):
+			var rm_obj = sim.room_by_id(rid)
+			if rm_obj != null:
+				_emit_treatment_fx(rm_obj)
 	room_k.clear()
+
+func _emit_treatment_fx(r: Dictionary) -> void:
+	if not str(r.type) in ["pump", "inflate", "colors", "electro"]: return
+	if _wear_mesh == null:
+		_wear_mesh = SphereMesh.new(); _wear_mesh.radius = 0.055; _wear_mesh.height = 0.10; _wear_mesh.radial_segments = 6; _wear_mesh.rings = 3
+	var m_info = machine_of(r.id, ["pumpmachine", "inflator", "elchair", "shelf"])
+	var org: Vector3 = (m_info.piv.global_position if m_info != null and is_instance_valid(m_info.piv) else Vector3(float(r.x) + float(r.w) * 0.5, 0.0, float(r.y) + float(r.h) * 0.5))
+	var col := Color(0.95, 0.97, 1.0, 0.72)
+	if r.type == "colors":
+		col = Color.from_hsv(fmod(anim_t * 0.73, 1.0), 0.75, 1.0)
+		col.a = 0.85
+	elif r.type == "electro":
+		col = Color(0.45, 0.88, 1.0, 0.85)
+	var mat := Geo.mat(col, 0.4)
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.emission_enabled = true
+	mat.emission = Color(col.r, col.g, col.b) * 0.7
+	var mi := MeshInstance3D.new()
+	mi.mesh = _wear_mesh
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	dyn_root.add_child(mi)
+	mi.global_position = org + Vector3(randf_range(-0.22, 0.22), 1.38, randf_range(-0.22, 0.22))
+	_fx.append({"n": mi, "t": 0.0, "v": Vector3(randf_range(-0.35, 0.35), 1.45, randf_range(-0.35, 0.35)), "life": 0.65, "float_up": true})
 
 func _own_mat(mi: MeshInstance3D) -> StandardMaterial3D:
 	if mi.has_meta("own_mat"): return mi.get_meta("own_mat")

@@ -4,10 +4,16 @@ extends RefCounted
 
 var sim: Sim
 var st = {"log": [], "built": {}, "fails": {}}
+var placement_key := ""
+var failed_placements := {}
+var compact := false
 
 func _init(s: Sim) -> void: sim = s
 
-func RES() -> int: return 4000 + sim.S.staff.size() * 120
+func RES() -> int:
+	var forecast := sim.payroll_forecast()
+	var payroll := int(forecast.wages + forecast.maintenance + forecast.interest)
+	return 3000 + (payroll * 2 if compact else payroll)
 func count(t: String) -> int: return sim.rooms_of(t).filter(func(r): return not r.get("par")).size()
 
 func tryBuild(t: String, big := false, reserve := -1, bign := 1) -> bool:
@@ -23,6 +29,12 @@ func tryBuild(t: String, big := false, reserve := -1, bign := 1) -> bool:
 		w = g0.w; h = g0.h
 	var cost = sim.roomBuildCost({"type": t, "w": w, "h": h, "side": 0})
 	if S.money < cost + (RES() if reserve < 0 else reserve): return false
+	var layout_key := str(S.rooms.map(func(room): return room.id), S.items.size(), S.lots.map(func(lot): return lot.own))
+	if layout_key != placement_key:
+		placement_key = layout_key
+		failed_placements.clear()
+	var attempt := "%s:%dx%d" % [t, w, h]
+	if failed_placements.has(attempt): return false
 	var cands = []
 	for y in range(1, S.h - h):
 		for x in range(1, S.w - w):
@@ -45,6 +57,7 @@ func tryBuild(t: String, big := false, reserve := -1, bign := 1) -> bool:
 		n += 1
 		if n > 4000: break
 	st.fails[t] = st.fails.get(t, 0) + 1
+	failed_placements[attempt] = true
 	return false
 
 func wanted() -> Array:
@@ -61,22 +74,18 @@ func wanted() -> Array:
 	# most common cures first, cheaper first on ties
 	cures.sort_custom(func(a, b): return freq[a] > freq[b] or (freq[a] == freq[b] and sim.drm(a).cost < sim.drm(b).cost))
 	var dg = []
-	# finish() picks the shorter queue of diag/lab, so both share the load: lab (cheap, 7 s, standing) first, then diag
-	for t in ["lab", "diag"]:
-		if rooms.has(t) and sim.D.rooms.has(t): dg.append(t)
+	if rooms.has("lab"): dg.append("lab")
 	var out = ["reception", "gp", cheap[0] if cheap.size() else "pharmacy", "toilet", "staffroom"]
 	if dg.size(): out.append(dg[0])
-	out.append("gp")
-	if dg.size() > 1: out.append(dg[1])
-	if l.get("locked") and rooms.has("research"): out.append("research")
+	if sim.S.day >= 15 and l.get("locked") and rooms.has("research"): out.append("research")
+	if l.get("emerg") and sim.S.day >= 12: out.append("intake")
 	# other cure rooms: built on demand (demand()), or ahead of time only when cash is comfortable
-	var rich = sim.S.day > 30 and sim.S.money > 60000 + sim.S.staff.size() * 900
+	var rich = not compact and sim.S.day > 30 and sim.S.money > 60000 + sim.S.staff.size() * 900
 	if rich:
 		for c in cures:
 			if not out.has(c): out.append(c)
-	if rooms.has("icu") and sim.S.day > 25 and sim.S.money > 20000: out.append("icu")
-	if rich:
-		for t in dg.slice(1): out.append(t)
+	if rooms.has("icu") and sim.S.day > 25 and sim.S.money > RES() + 22000: out.append("icu")
+	if sim.S.day >= 15 and sim.queue_len_of("lab") >= 4 and sim.S.money > RES() + 8000: out.append("diag")
 	if rooms.has("morgue") and sim.S.day > 40 and sim.S.litter.size() > 4: out.append("morgue")
 	return out.filter(func(t): return t != null and sim.D.rooms.has(t))
 
@@ -85,22 +94,31 @@ func hireNeeds() -> void:
 	var need = {}
 	for r in S.rooms:
 		var t = sim.drm(r.type).get("staff")
-		if t and not (r.type == "research" and sim.resDone()): need[t] = need.get(t, 0) + 1
+		if t and r.type != "morgue_pathology" and not (r.type == "research" and sim.resDone()): need[t] = need.get(t, 0) + 1
 	var mach = S.rooms.filter(func(r): return sim.drm(r.type).get("machine")).size()
-	need.handyman = 1 + mach / 2 + S.pats.size() / 25 + mini(3, S.litter.size() / 8)
+	need.handyman = 1 + mach / 3 + mini(2, S.litter.size() / 8)
 	if S.litter.size() > 6 and sim.D.staff.has("orderly") and sim.L().rooms.has("morgue"): need.orderly = maxi(need.get("orderly", 0), 1 + S.litter.size() / 10)
+	if sim.first_room("intake"): need.orderly = maxi(int(need.get("orderly", 0)), 1)
+	if S.rooms.any(func(r): return Sim.Theatre.is_operating(r.type)) and S.day >= 35:
+		need.orderly = maxi(2, int(need.get("orderly", 0)))
 	for t in need:
 		var have = S.staff.filter(func(s): return s.type == t).size()
 		for a in S.get("away", []):
 			if a.s.type == t: have += 1
 		while have < need[t] and S.cands.get(t) and S.cands[t].size() and S.money > 2000:
-			var bi = 0
+			var bi := -1
 			var cs: Array = S.cands[t]
 			for i in cs.size():
-				if cs[i].skill - cs[i].salary / salk() > cs[bi].skill - cs[bi].salary / salk(): bi = i
-			sim.hire(t, bi)
+				if sim.hire_reputation(t, cs[i]) > S.rep: continue
+				if bi < 0 or cs[i].skill - cs[i].salary / salk() > cs[bi].skill - cs[bi].salary / salk(): bi = i
+			if bi < 0 or not sim.hire(t, bi): break
 			have += 1
 			st.log.append([S.day, "hire", t])
+	if compact and sim.first_room("intake") and not S.staff.any(func(s): return s.type == "orderly" and s.get("transport_duty")):
+		for worker in S.staff:
+			if worker.type == "orderly" and worker.room == null:
+				worker.transport_duty = true
+				break
 
 func items() -> void:
 	var S = sim.S
@@ -139,9 +157,13 @@ func demand() -> void:
 	for p in S.pats:
 		if p.state == "seek" and sim.rooms_of(p.need).is_empty() and sim.D.rooms.has(p.need) and sim.L().rooms.has(p.need):
 			want[p.need] = want.get(p.need, 0) + 1
-	for t in want:
+	var requested := want.keys()
+	requested.sort_custom(func(a, b): return want[a] > want[b])
+	for t in requested:
 		if sim.roomLocked(t): continue
-		tryBuild(t)
+		if compact and Sim.Theatre.is_operating(t) and S.money < RES() + sim.drm(t).cost + 12500: continue
+		if want[t] == 1 and S.money < RES() + sim.drm(t).cost * 2: continue
+		if tryBuild(t): return
 
 # triage like a player: a patient about to die in a queue is sent home (rep -2) instead of dying (rep -15)
 func triage() -> void:
@@ -153,10 +175,6 @@ func triage() -> void:
 
 func events() -> void:
 	var S = sim.S
-	# ЧП: 3-7 patients with one disease within 20 days -> a second cure room for it pays for itself (bonus = n x fee)
-	if S.get("em") and S.em.get("dis"):
-		var cure = sim.D.dis[S.em.dis].cure
-		if count(cure) < 2 and not sim.roomLocked(cure): tryBuild(cure, false, 1500)
 	for p in S.pats.duplicate():
 		if p.get("inf") and not p.get("immune") and S.money > 500: sim.vacc(p.id)
 		var o = sim.needOrgan(p)
@@ -176,31 +194,33 @@ func expand() -> void:
 	arr.sort_custom(func(a, b): return a[0] > b[0])
 	for a in arr:
 		var t: String = a[1]
-		var thr = 3 if (t == "reception" or t == "gp") else 2.5
+		var thr: float = 4.5 if compact else (3.0 if (t == "reception" or t == "gp") else 2.5)
 		# caps: gp is the funnel (every patient, plus re-checks), reception rarely needs >2, everything else 3
 		var cap = int(OS.get_environment("AP_CAP")) if OS.get_environment("AP_CAP") != "" else 3
-		if t == "gp": cap = 6
-		elif t == "reception": cap = 2
-		# funnel rooms (every patient passes gp + diag) get money first: only a small cushion is kept
-		var need_cash = sim.drm(t).cost + (1500 if t in ["gp", "diag", "lab", "reception"] else RES() + 2000)
-		if a[0] >= thr and cn[t] < cap and S.money > need_cash:
-			if tryBuild(t, false, 1500 if t in ["gp", "diag", "lab", "reception"] else -1): return
+		if compact and t not in ["gp", "reception", "pharmacy", "ward"]: cap = 2
+		if t in ["icu", "intake", "epidemiology", "research"]: cap = 1
+		var staffed := sim.rooms_of(t).all(func(r): return r.staff != null)
+		if a[0] >= thr and cn[t] < cap and staffed and tryBuild(t): return
 
 func lots() -> void:
 	var S = sim.S
 	for i in S.lots.size():
 		var l = S.lots[i]
-		if not l.own and S.money > l.price + RES() + 15000 and S.rooms.size() >= 8:
+		if not l.own and not failed_placements.is_empty() and S.money > l.price + RES() + 20000:
 			sim.buyLot(i); return
 
 func loans() -> void:
 	var S = sim.S
 	if S.money < 3000 and S.loan + 10000 <= sim.loanMax() and S.day < 300: sim.takeLoan()
-	elif S.loan > 0 and S.money > 40000: sim.repayLoan()
+	elif S.loan > 0 and S.money > RES() + 28000: sim.repayLoan()
 
 func tick() -> void:
 	var S = sim.S
 	if S.is_empty() or S.won or S.lost: return
+	if LevelMissions.is_enabled(sim):
+		for lt in LevelMissions.state(sim).get("inbox", []).duplicate():
+			if str(lt.get("status", "")) == "pending_accept":
+				LevelMissions.accept_letter(sim, int(lt.get("id", -1)))
 	# player setting from the ☰ menu: only treat at >=75% chance (more diagnosis first, fewer fatal failures)
 	S.minCh = float(OS.get_environment("AP_MINCH")) if OS.get_environment("AP_MINCH") != "" else 0.75
 	var seen = {}

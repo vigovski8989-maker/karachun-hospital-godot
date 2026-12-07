@@ -18,7 +18,9 @@ void vertex() {
 	m_lace = COLOR.b;
 }
 void fragment() {
-	vec3 skin = texture(tex, UV).rgb * tone;
+	// Compatibility samples source colors in sRGB, while Mobile and Forward+ use linear color.
+	vec3 gain = OUTPUT_IS_SRGB ? pow(max(tone, vec3(0.0)), vec3(1.0 / 2.2)) : tone;
+	vec3 skin = texture(tex, UV).rgb * gain;
 	vec3 sh = mix(shoe, sole, m_sole);
 	sh = mix(sh, lace, m_lace * (1.0 - m_sole));
 	ALBEDO = mix(skin, sh, m_shoe);

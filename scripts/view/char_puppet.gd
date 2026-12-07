@@ -24,6 +24,17 @@ var react_t = -1.0
 var last_state = ""
 var head_idx = -1
 var hip_idx = -1
+var footing: RefCounted
+var carried_chart: MeshInstance3D
+var chart_rest := 0.
+var _duty_coat := {}
+var _chart_grip := Vector3.ZERO
+var _chart_fingers: Array[Vector2i] = []
+var carried_tray: Node3D
+var tray_rest := 0.
+var nurse_shadow: MeshInstance3D
+var ref_surface_mesh: MeshInstance3D
+var ref_surface_mat: StandardMaterial3D
 
 static func lib() -> AnimationLibrary:
 	if _lib == null:
@@ -77,6 +88,20 @@ func setup(glb: String, tint = null, scale_k := 1.0) -> void:
 		for si in mi.mesh.get_surface_count():
 			var m = mi.get_surface_override_material(si)
 			if m == null: m = mi.mesh.surface_get_material(si)
+			if str(mi.name).ends_with("ReferenceSurface") and m is StandardMaterial3D:
+				m.metallic_specular = .20
+				if is_staff:
+					var dm: StandardMaterial3D = m.duplicate()
+					dm.albedo_color = Color("#f3e8d6")
+					dm.roughness = maxf(dm.roughness, 0.78)
+					dm.metallic_specular = .18
+					mi.set_surface_override_material(si, dm)
+					m = dm
+				elif si == 0:
+					ref_surface_mesh = mi
+					ref_surface_mat = m
+			if mi.name == &"TherapistTrousers" and m is StandardMaterial3D:
+				m.vertex_color_use_as_albedo = true
 			if m is StandardMaterial3D and m.metallic > 0.5:
 				var d: StandardMaterial3D = m.duplicate()
 				d.metallic = 0.0; d.roughness = 0.8; d.metallic_specular = 0.28
@@ -98,7 +123,80 @@ func setup(glb: String, tint = null, scale_k := 1.0) -> void:
 			shoe_sms.append([sm, m])
 			mi.set_surface_override_material(0, sm)
 	_sync_body()
+	var shoes := model.find_child("TherapistShoes", true, false) as MeshInstance3D
+	if shoes: footing = preload("res://scripts/view/doctor_footing.gd").new(self, shoes)
+	carried_chart = model.find_child("TherapistChart", true, false) as MeshInstance3D
+	if carried_chart and carried_chart.skin:
+		for bind in carried_chart.skin.get_bind_count():
+			if carried_chart.skin.get_bind_name(bind) == &"hand_l":
+				_chart_grip = carried_chart.skin.get_bind_pose(bind) * carried_chart.mesh.get_aabb().get_center()
+				break
+		for finger in ["index", "middle", "ring", "pinky"]:
+			for joint in [1, 2]:
+				var first := skel.find_bone("%s_%02d_l" % [finger, joint])
+				var next := skel.find_bone("%s_%02d_l" % [finger, joint + 1])
+				if first >= 0 and next >= 0: _chart_fingers.append(Vector2i(first, next))
+	if is_staff and kind == "nurse":
+		_setup_nurse_props()
+	if footing == null:
+		_ensure_unit_shadow()
 	play("Idle_Loop")
+
+static var _nurse_sh_mat: StandardMaterial3D
+func set_duty_uniform(role: String) -> void:
+	if footing == null: return
+	for suffix in ["upper", "coat"]:
+		var mesh_name := "TherapistReferenceSurface" if suffix == "upper" else "TherapistCoatPanels"
+		var piece := model.find_child(mesh_name, true, false) as MeshInstance3D
+		if piece == null: continue
+		var material: StandardMaterial3D = piece.get_active_material(0)
+		if not _duty_coat.has(suffix):
+			_duty_coat[suffix] = [material.albedo_texture, material.albedo_color, material.vertex_color_use_as_albedo]
+			material = material.duplicate()
+			piece.set_surface_override_material(0, material)
+		if role in ["chief", "surgeon"]:
+			material.albedo_texture = load("res://assets/chars/clinic/therapist_%s_%s.jpg" % [role, suffix])
+			material.albedo_color = Color("#f3e8d6")
+			material.vertex_color_use_as_albedo = false
+		else:
+			material.albedo_texture = _duty_coat[suffix][0]
+			material.albedo_color = _duty_coat[suffix][1]
+			material.vertex_color_use_as_albedo = bool(_duty_coat[suffix][2])
+
+func _ensure_unit_shadow() -> void:
+	if nurse_shadow != null: return
+	if _nurse_sh_mat == null:
+		var grad := Gradient.new()
+		grad.offsets = PackedFloat32Array([0., .44, .83, 1.])
+		grad.colors = PackedColorArray([Color(.10, .07, .05, .42), Color(.10, .07, .05, .28), Color(.10, .07, .05, .05), Color(.10, .07, .05, 0.)])
+		var tex := GradientTexture2D.new()
+		tex.width = 48; tex.height = 48; tex.gradient = grad
+		tex.fill = GradientTexture2D.FILL_RADIAL; tex.fill_from = Vector2(.5, .5); tex.fill_to = Vector2(1., .5)
+		_nurse_sh_mat = StandardMaterial3D.new()
+		_nurse_sh_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_nurse_sh_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		_nurse_sh_mat.albedo_texture = tex
+		_nurse_sh_mat.render_priority = -2
+	var pm := PlaneMesh.new(); pm.size = Vector2(.58, .48)
+	nurse_shadow = Geo.mi(self, pm, _nurse_sh_mat, Vector3(0, .003, -.04), 0.0, false)
+
+func _setup_nurse_props() -> void:
+	carried_tray = Node3D.new()
+	carried_tray.name = "NurseKidneyTray"
+	var steel := Geo.mat(Color("#cfd6da"), .28, .72)
+	var inner := Geo.mat(Color("#b6bfc5"), .34, .65)
+	var amber := Geo.mat(Color("#7a3c1d"), .22, .05)
+	var cap := Geo.mat(Color("#d8dde0"), .30, .75)
+	var label := Geo.mat(Color("#f6f4ee"), .82, .0)
+	Geo.box(carried_tray, Vector3(.20, .026, .11), steel, Vector3(0, .013, 0), .022)
+	Geo.box(carried_tray, Vector3(.175, .018, .086), inner, Vector3(0, .016, 0), .016)
+	for v in [Vector3(-.042, 0, -.01), Vector3(.008, 0, .012), Vector3(.048, 0, -.006)]:
+		Geo.cyl(carried_tray, .013, .013, .048, amber, v + Vector3(0, .034, 0), 12)
+		Geo.cyl(carried_tray, .0134, .0134, .020, label, v + Vector3(0, .031, 0), 12)
+		Geo.cyl(carried_tray, .014, .014, .010, cap, v + Vector3(0, .059, 0), 12)
+	for mi in carried_tray.find_children("*", "MeshInstance3D", true, false):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(carried_tray)
 
 const SKIN_SHADER = preload("res://shaders/skin_shoe.gdshader")
 var shoe_sms = []   # [ShaderMaterial, StandardMaterial3D proxy holding texture/tone/emission]
@@ -166,7 +264,8 @@ func _sync_body() -> void:
 		var sm: ShaderMaterial = pr[0]
 		var px: StandardMaterial3D = pr[1]
 		sm.set_shader_parameter("tex", px.albedo_texture)
-		sm.set_shader_parameter("tone", Vector3(px.albedo_color.r, px.albedo_color.g, px.albedo_color.b))
+		var tint := px.albedo_color.srgb_to_linear() if not is_staff and skin_mats.has(px) else px.albedo_color
+		sm.set_shader_parameter("tone", Vector3(tint.r, tint.g, tint.b))
 		sm.set_shader_parameter("has_nrm", px.normal_enabled and px.normal_texture != null)
 		if px.normal_texture: sm.set_shader_parameter("nrm", px.normal_texture)
 		var e = px.emission * px.emission_energy_multiplier if px.emission_enabled else Color.BLACK
@@ -175,6 +274,7 @@ func _sync_body() -> void:
 var skin_mats = []
 var healed_look = false
 var badge: Node3D
+var break_caption: Label3D
 # multipliers on the UBC tan skin texture (>1 = lighter): fair, light, light-olive, tan, brown, dark
 const SKIN_TONES := [Color(1.45, 1.32, 1.2), Color(1.35, 1.2, 1.08), Color(1.22, 1.12, 0.98), Color(1.08, 1.0, 0.92), Color(0.82, 0.7, 0.6), Color(0.58, 0.47, 0.4), Color(1.4, 1.25, 1.15)]
 static var _pat_tex = {}
@@ -193,9 +293,29 @@ func set_look(tone: Color, shoe: Color, dis: String) -> void:
 	dis_k = dis
 	for m in skin_mats:
 		m.albedo_color = tone
+	if ref_surface_mesh != null and ref_surface_mat != null:
+		if dis == "":
+			ref_surface_mesh.set_surface_override_material(0, null)
+		elif dis in ["monochrome", "glowskin", "bluescreen", "lowbattery", "grumpliver", "lazyheart", "fizzyblood", "drumheart", "lovesickheart", "spotty", "pixel", "zebra", "soapsneeze"]:
+			var dm: StandardMaterial3D = ref_surface_mat.duplicate()
+			if dis == "monochrome" and dm.albedo_texture != null and not dm.albedo_texture.resource_path.is_empty():
+				dm.albedo_texture = LookPool.gray_texture(dm.albedo_texture.resource_path)
+			elif dis in ["spotty", "pixel", "zebra", "soapsneeze"]:
+				var pt2 := _pattern_tex(dis, dm.albedo_texture)
+				if pt2 != null: dm.albedo_texture = pt2
+				elif dis in PAT_TINT: dm.albedo_color = PAT_TINT[dis]
+			match dis:
+				"glowskin":
+					dm.emission_enabled = true; dm.emission = Color(0.68, 1.0, 0.35); dm.emission_energy_multiplier = 0.42
+					dm.albedo_color = Color(0.92, 1.0, 0.80)
+				"bluescreen": dm.albedo_color = Color(0.68, 0.80, 1.0)
+				"lowbattery": dm.albedo_color = Color(0.92, 0.94, 0.98)
+				"grumpliver", "lazyheart": dm.albedo_color = Color(1.0, 0.96, 0.82)
+				"fizzyblood", "drumheart", "lovesickheart": dm.albedo_color = Color(1.0, 0.92, 0.92)
+			ref_surface_mesh.set_surface_override_material(0, dm)
 	if dis != "":
-		var pt = _pattern_tex(dis, skin_mats[0].albedo_texture if skin_mats.size() > 0 else null)
 		for m in skin_mats:
+			var pt = _pattern_tex(dis, m.albedo_texture)
 			if pt: m.albedo_texture = pt
 			elif dis in PAT_TINT: m.albedo_color = tone * PAT_TINT[dis]
 			match dis:
@@ -221,6 +341,10 @@ func _shoes(col: Color) -> void:
 
 func _attach_rest(nm: String, node: Node3D, bone: String, xf: Transform3D) -> void:
 	if props.has(nm): return
+	if node is MeshInstance3D:
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for mi in node.find_children("*", "MeshInstance3D", true, false):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ba = BoneAttachment3D.new()
 	ba.bone_name = bone
 	skel.add_child(ba)
@@ -244,7 +368,9 @@ var tail_node: Node3D
 # skin pattern for skin diseases (spots / pixels / stripes), drawn once into a copy of the skin texture
 func _pattern_tex(dis: String, base: Texture2D) -> Texture2D:
 	if not dis in ["spotty", "pixel", "zebra", "soapsneeze"] or base == null: return null
-	if _pat_tex.has(dis): return _pat_tex[dis]
+	var source := base.resource_path if not base.resource_path.is_empty() else str(base.get_instance_id())
+	var key := "%s:%s" % [dis, source]
+	if _pat_tex.has(key): return _pat_tex[key]
 	var img: Image = base.get_image()
 	if img == null: return null
 	if img.is_compressed(): img.decompress()
@@ -272,7 +398,7 @@ func _pattern_tex(dis: String, base: Texture2D) -> Texture2D:
 				var cx = rng.randi_range(0, 511); var cy = rng.randi_range(0, 511)
 				img.fill_rect(Rect2i(cx - 3, cy - 3, 7, 7), Color(0.75, 0.9, 1.0))
 	var t = ImageTexture.create_from_image(img)
-	_pat_tex[dis] = t
+	_pat_tex[key] = t
 	return t
 
 func anim_name(n: String) -> String:
@@ -295,6 +421,10 @@ func head_world() -> Vector3:
 
 func attach_prop(name: String, node: Node3D, bone := "Head", offset := Vector3.ZERO, rot := Vector3.ZERO) -> void:
 	if props.has(name) or skel == null: return
+	if node is MeshInstance3D:
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for mi in node.find_children("*", "MeshInstance3D", true, false):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var ba = BoneAttachment3D.new()
 	ba.bone_name = bone
 	skel.add_child(ba)
@@ -302,6 +432,29 @@ func attach_prop(name: String, node: Node3D, bone := "Head", offset := Vector3.Z
 	node.rotation = rot
 	ba.add_child(node)
 	props[name] = ba
+
+func add_uniform_detail(style: String, color: Color) -> void:
+	var bone := "pelvis" if style in ["handyman", "satchel"] else "spine_02"
+	var bi := skel.find_bone(bone) if skel else -1
+	if bi < 0: return
+	var garment := Node3D.new()
+	var cloth := Geo.mat(color, .93)
+	var seam := Geo.mat(color.darkened(.27), .93)
+	match style:
+		"handyman":
+			Geo.box(garment, Vector3(.30, .06, .20), cloth, Vector3(0, 1.02, .01), .027)
+			Geo.box(garment, Vector3(.13, .145, .10), seam, Vector3(.17, .96, .065), .023)
+			Geo.box(garment, Vector3(.037, .17, .035), Geo.mat(Color("#bbbec0"), .5), Vector3(.17, 1.035, .115), .012)
+		"orderly":
+			Geo.box(garment, Vector3(.265, .33, .035), cloth, Vector3(0, 1.07, .147), .017)
+			Geo.box(garment, Vector3(.14, .10, .028), seam, Vector3(.021, 1.04, .17), .013)
+		"satchel":
+			Geo.box(garment, Vector3(.25, .22, .12), cloth, Vector3(.17, .91, .13), .03)
+			Geo.box(garment, Vector3(.25, .07, .04), seam, Vector3(.17, .975, .19), .017)
+		"department":
+			Geo.box(garment, Vector3(.22, .16, .026), cloth, Vector3(.065, 1.15, .166), .024)
+			Geo.box(garment, Vector3(.135, .018, .008), Geo.mat(Color("#e2ede8")), Vector3(.07, 1.148, .183), .006)
+	_attach_rest("detail_" + style, garment, bone, skel.get_bone_global_rest(bi).affine_inverse())
 
 # ---------- pose layer (port of r3d.js poseOf + procFx/v43Give/mach46/hose semantics) ----------
 const SLIDE := 0.5
@@ -311,6 +464,8 @@ var head_scale = 1.0
 var pill: Node3D
 var shock_t = 0.0
 var sep_off = Vector3.ZERO
+var previous_visual_position := Vector3.ZERO
+var previous_walk_position := Vector3.ZERO
 const CHAIRS := ["chair_plain", "chair_office", "elchair", "chair", "sofa", "armchair"]
 var loose_off = Vector3.ZERO
 var seated = false
@@ -318,12 +473,47 @@ var greet_at = null
 var shock_at = Vector3.ZERO
 var ticket: Node3D
 var mask: Node3D
+var _isolation_gear := false
+
+func set_isolation_gear(enabled: bool) -> void:
+	if skel == null or _isolation_gear == enabled: return
+	_isolation_gear = enabled
+	if enabled and not props.has("isolation_head"):
+		var cloth := Geo.mat(Color("#eabc57"), .86)
+		var rim := Geo.mat(Color("#3b4658"), .7)
+		var visor := Geo.mat(Color("#93b9c4"), .25, .1)
+		var tag := Geo.mat(Color("#f3efda"), .85)
+		var head := Node3D.new()
+		var doctor: bool = kind == "doctor"
+		var width := .277 if doctor else .213
+		var top := .29 if doctor else .204
+		var nose := .159 if doctor else .111
+		Geo.box(head, Vector3(width, .096, width * .94), cloth, Vector3(0, top, -.01), .043)
+		Geo.box(head, Vector3(width * .94, .044, .04), rim, Vector3(0, top * .48, nose - .017), .016)
+		Geo.box(head, Vector3(width * .84, .028, .012), visor, Vector3(0, top * .48, nose + .009), .009)
+		Geo.box(head, Vector3(width * .71, .068, .025), tag, Vector3(0, top * .16, nose), .012)
+		attach_prop("isolation_head", head, "Head")
+		var spine := skel.find_bone("spine_02")
+		if spine >= 0:
+			var apron := Node3D.new()
+			Geo.box(apron, Vector3(.292, .28, .035), cloth, Vector3(0, 1.15, .161), .018)
+			Geo.box(apron, Vector3(.265, .048, .031), rim, Vector3(0, 1.02, .17), .011)
+			Geo.box(apron, Vector3(.119, .059, .012), tag, Vector3(.061, 1.16, .184), .011)
+			Geo.box(apron, Vector3(.078, .012, .010), rim, Vector3(.061, 1.16, .193), .005)
+			_attach_rest("isolation_apron", apron, "spine_02", skel.get_bone_global_rest(spine).affine_inverse())
+	for key in ["isolation_head", "isolation_apron"]:
+		if props.has(key): props[key].visible = enabled
+
 func _mask() -> Node3D:
 	if mask == null:
 		mask = Node3D.new()
 		var g = Geo.mat(Color("#5fae9a"), .8)
-		Geo.box(mask, Vector3(.15, .07, .03), g, Vector3(0, .025, .1), .01)     # face mask
-		Geo.box(mask, Vector3(.2, .06, .21), g, Vector3(0, .19, -.01), .025)           # surgical cap
+		if kind == "doctor":
+			Geo.box(mask, Vector3(.18, .075, .029), g, Vector3(0, .058, .155), .012)
+			Geo.box(mask, Vector3(.267, .085, .25), g, Vector3(0, .285, -.013), .040)
+		else:
+			Geo.box(mask, Vector3(.15, .07, .03), g, Vector3(0, .025, .1), .01)
+			Geo.box(mask, Vector3(.2, .06, .21), g, Vector3(0, .19, -.01), .025)
 		attach_prop("mask", mask, "Head", Vector3.ZERO)
 		mask.visible = false
 	return mask
@@ -342,7 +532,7 @@ func _clipboard(left: bool) -> Node3D:
 	var c = clip_l if left else clip_r
 	if c == null:
 		c = Node3D.new()
-		Geo.box(c, Vector3(.2, .012, .27), Geo.mat(Color("#8a5a2b"), .7), Vector3.ZERO, .0)
+		Geo.box(c, Vector3(.2, .012, .27), Geo.mat(Color("#426c6a"), .77), Vector3.ZERO, .0)
 		Geo.box(c, Vector3(.17, .006, .22), Geo.mat(Color("#fafafa"), .8), Vector3(0, .009, -.01), .0)
 		Geo.box(c, Vector3(.07, .02, .03), Geo.mat(Color("#b0b0b0"), .4, .6), Vector3(0, .012, .12), .0)
 		attach_prop("clip_l" if left else "clip_r", c, "hand_l" if left else "hand_r", Vector3(0, .06, .06), Vector3(0.3, 0, PI / 2 * (1 if left else -1)))
@@ -354,12 +544,11 @@ var hose: MeshInstance3D
 # root offset in front of the seat tile centre so the pelvis lands ~0.10 m in front of the backrest face.
 # Measured (harness/measure.gd): backrest face z -0.14 (chair/bench), -0.18 (office), -0.10 (sofa, elchair);
 # UAL Sitting_Idle puts the pelvis 0.33 m behind the root.
-const SIT_F := {"bench": .29, "chair": .29, "sofa": .33, "wc": .36, "elchair": .33, "chair_office": .25, "stool": .19}
+const SIT_F := {"bench": .29, "chair": .04, "sofa": .33, "wc": .36, "elchair": .33, "chair_office": .25, "stool": .19}
 const STAND_F := {"bench": .72, "chair": .72, "sofa": .78, "wc": .7, "elchair": .78, "chair_office": .7, "stool": .66}
 const SEAT_H := {"sofa": .52, "bench": .46, "wc": .44, "elchair": .50, "chair": .50, "chair_office": .50, "stool": .5}
 var _vs_ref = null
 var _vs_from = Vector3.ZERO
-var _vs_via = null
 var _seat_w = 0.0
 var _seat_h = 0.5
 var _gy = 0.0
@@ -389,10 +578,12 @@ func _nearest_free(sim, view, pos: Vector3, prefer) -> Vector3:
 			if prefer != null: d += 0.35 * q.distance_to(prefer)
 			if d < bd: bd = d; best = q
 	return best
-var _vs_side = Vector3.ZERO
-var _vs_side_ref = null
 var _vs_pts = []
-var _vs_pts_ref = null
+var _seat_entry_blocked := false
+var _chair_k := 1.0
+var _chair_pos := Vector3.ZERO
+var _chair_stand = null
+var _chair_retry := 0.0
 var _chair_piv = null
 var _chair_ref = null
 func _chair_slide(view, vs, A: Vector3, f: Vector3, amt: float) -> void:
@@ -407,17 +598,27 @@ func _chair_slide(view, vs, A: Vector3, f: Vector3, amt: float) -> void:
 	if _chair_piv == null or not is_instance_valid(_chair_piv): return
 	_chair_piv.position = _chair_piv.get_meta("p0") - f * amt
 
-# chairs pulled up to a desk/counter: the tile in front is solid, so get in from the side (free floor, same room)
-func _side_approach(sim, view, A: Vector3, f: Vector3) -> Vector3:
-	var fx = int(floor(A.x + f.x * .9)); var fz = int(floor(A.z + f.z * .9))
-	var it = view.item_at_tile(fx, fz) if view else null
-	if sim.walk(fx, fz) and (it == null or it.get("soft")): return Vector3.ZERO
-	var r0 = sim.roomAt(int(floor(A.x)), int(floor(A.z)))
-	for sd in [Vector3(-f.z, 0, f.x), Vector3(f.z, 0, -f.x)]:
-		var sx = int(floor(A.x + sd.x * .9)); var sz = int(floor(A.z + sd.z * .9))
-		var it2 = view.item_at_tile(sx, sz) if view else null
-		if sim.walk(sx, sz) and sim.roomAt(sx, sz) == r0 and (it2 == null or it2.get("soft")): return sd
-	return Vector3.ZERO
+func _chair_route(view, A: Vector3, M: Vector3, front: Vector3, f: Vector3) -> Array:
+	if view == null: return [front]
+	# The front can be occupied by a desk or another waiting bench. Only
+	# the final sitting motion is allowed inside the actual seat's tile.
+	var side := Vector3(-f.z, 0, f.x) * .75
+	var near := A + side + f * .08
+	var far := A - side + f * .08
+	if _chair_pos.distance_squared_to(near) > _chair_pos.distance_squared_to(far):
+		var swap := near; near = far; far = swap
+	for goal: Vector3 in [front, near, far]:
+		if not _nav_los(view, goal, M, _tile_at(A), 0.0): continue
+		var path := _nav_plan(view, _chair_pos, goal)
+		if path.is_empty() or not _nav_los(view, path.back(), M, _tile_at(A), 0.0): continue
+		if footing and goal != front:
+			# The office chair is narrower than its tile. Step around the
+			# cushion to its front lip before backing onto it.
+			var flank := (goal - A - f * .08).normalized()
+			path.append(A + flank * .35 + f * .38)
+			path.append(A + flank * .09 + f * .40)
+		return path
+	return []
 
 static func dir_yaw(d) -> float:
 	match int(d if d != null else 1):
@@ -503,15 +704,23 @@ func _bed_pose(sim, b, sp, L: float, cur: Vector3, view = null) -> Dictionary:
 	var E = C + sv * .42 + foot * .2
 	var yaw_out = atan2(sv.x, sv.z)
 	var o = {"pos": cur, "yaw": yaw_out, "anim": "Sitting_Idle", "spd": 1.0, "lie": 0.0, "w": 0.0}
+	if not is_same(_bed_path_vs, _vs_ref):
+		_bed_path_vs = _vs_ref
+		var K = P0.lerp(Ss, .5) + sv * .25
+		_bed_path = [P0, K, Ss]
+		var start := _tile_at(P0)
+		if view and not (_nav_los(view, P0, K, start) and _nav_los(view, K, Ss, start)):
+			var route := _nav_plan(view, P0, Ss)
+			_bed_path = [P0] + route if not route.is_empty() else []
+			_seat_entry_blocked = route.is_empty() and _vs_ref.ph == "down"
+	if _seat_entry_blocked:
+		o.pos = _vs_from
+		o.anim = "Idle"
+		return o
+	if _bed_path.is_empty(): _bed_path = [Ss]
+	Ss = _bed_path.back()
 	if L < .4:
 		var a = L / .4
-		# 0.9.9: approach tile on the far side / at the foot end -> walk around the bed, never across it
-		if not is_same(_bed_path_vs, _vs_ref):
-			_bed_path_vs = _vs_ref
-			var K = P0.lerp(Ss, .5) + sv * .25
-			_bed_path = [P0, K, Ss]
-			if view and not (_nav_los(view, P0, K, Vector2i(-99, -99)) and _nav_los(view, K, Ss, Vector2i(-99, -99))):
-				_bed_path = [P0] + _nav_plan(view, P0, Ss)
 		o.pos = _polyline(_bed_path, ease01(a))
 		var dv = o.pos - position
 		o.anim = "Walk"; o.spd = 1.1
@@ -556,11 +765,15 @@ func _narrow_legs() -> void:
 		if absf(after) > absf(before): DisCue._rot(self, sk.get_bone_name(pr[0]), fwd, -2.0 * ang)
 
 static var _dbg_anim = OS.get_environment("DBGANIM") != ""
-func badge_tick(alive: bool) -> void:
+func badge_tick(alive: bool, zoom := 24.0) -> void:
 	if badge == null: return
+	var zv: Dictionary = StatusBubbles.zoom_visibility(zoom, false)
+	if not bool(zv.get("badge", true)) or not alive:
+		badge.visible = false
+		return
 	var ph = fmod(Time.get_ticks_msec() / 1000.0 + float(eid % 97) * 1.37, 7.0)
 	var a = clampf(ph / 0.4, 0.0, 1.0) * (1.0 - clampf((ph - 2.6) / 0.4, 0.0, 1.0))
-	badge.visible = alive and a > 0.01
+	badge.visible = a > 0.01
 	badge.modulate.a = a
 	badge.global_position = head_world() + Vector3(0, 0.22 + 0.1 * head_scale * head_k, 0)
 
@@ -580,7 +793,16 @@ var vw_home_pts = []
 var nav_pos = null
 var retch_t = 0.0
 var mop_node: Node3D
+var mop_shaft_piv: Node3D
 var mop_target = null
+var mop_phase := 0.0
+var mop_stand := Vector3.INF
+var mop_face := Vector3.INF
+var mop_yaw := 0.0
+var mop_tip_world := Vector3.INF
+var mop_vel_world := Vector3.ZERO
+var mop_head_yaw := 0.0
+var talk_sit_w := 0.0
 var rush_vis = false
 static var _dbg_thru = OS.get_environment("DBG_THRU") != ""
 var vel = Vector3.ZERO
@@ -588,64 +810,110 @@ var _prev_tgt = Vector3.INF
 var nav_pts = []
 var nav_goal = Vector2i(-9999, -9999)
 var nav_replan = 0.0
-func _nav_los(view, a: Vector3, b: Vector3, skip: Vector2i) -> bool:
-	var n = int(ceil(a.distance_to(b) / 0.15))
-	for i in range(1, n + 1):
-		var q = a.lerp(b, float(i) / n)
-		for o in [Vector3.ZERO, Vector3(.2, 0, 0), Vector3(-.2, 0, 0), Vector3(0, 0, .2), Vector3(0, 0, -.2)]:
-			var t = Vector2i(int(floor(q.x + o.x)), int(floor(q.z + o.z)))
-			if t != skip and view.nav_blocked(t.x, t.y): return false
+var _nav_yaw := INF
+var _nav_turning := false
+
+static func _tile_at(pos: Vector3) -> Vector2i:
+	return Vector2i(floori(pos.x), floori(pos.z))
+
+func _nav_segment_clear(view, a: Vector3, b: Vector3, skip: Vector2i) -> bool:
+	var tile := _tile_at(a)
+	var end := _tile_at(b)
+	if tile != skip and view.nav_blocked(tile.x, tile.y): return false
+	var dir := Vector2i(signi(end.x - tile.x), signi(end.y - tile.y))
+	while tile != end:
+		# Compare the ray's crossing times at the next X and Z grid lines.
+		# Ignore axes that have already reached the final tile.
+		var dx := (tile.x + maxi(dir.x, 0) - a.x) / (b.x - a.x) if tile.x != end.x else INF
+		var dz := (tile.y + maxi(dir.y, 0) - a.z) / (b.z - a.z) if tile.y != end.y else INF
+		if dx < dz:
+			tile.x += dir.x
+		elif dz < dx:
+			tile.y += dir.y
+		else:
+			if view.nav_blocked(tile.x + dir.x, tile.y) or view.nav_blocked(tile.x, tile.y + dir.y): return false
+			tile += dir
+		if tile != skip and view.nav_blocked(tile.x, tile.y): return false
+	return true
+
+func _nav_los(view, a: Vector3, b: Vector3, skip: Vector2i, margin := .2) -> bool:
+	if not _nav_segment_clear(view, a, b, skip): return false
+	if margin <= 0.0: return true
+	for o: Vector3 in [Vector3(margin, 0, 0), Vector3(-margin, 0, 0), Vector3(0, 0, margin), Vector3(0, 0, -margin)]:
+		if not _nav_segment_clear(view, a + o, b + o, skip):
+			return false
 	return true
 func _nav_plan(view, a: Vector3, b: Vector3) -> Array:
-	var st = Vector2i(int(floor(a.x)), int(floor(a.z))); var gl = Vector2i(int(floor(b.x)), int(floor(b.z)))
-	var prev = {st: st}; var q = [st]; var i = 0
-	while i < q.size() and i < 600:
-		var c: Vector2i = q[i]; i += 1
-		if c == gl: break
-		for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-			var nx = c + d
-			if prev.has(nx): continue
-			if nx != gl and view.nav_blocked(nx.x, nx.y): continue
-			prev[nx] = c; q.append(nx)
-	if not prev.has(gl): return [b]
-	var pts = [b]; var k = prev[gl]
-	while k != st:
-		pts.push_front(Vector3(k.x + .5, 0, k.y + .5)); k = prev[k]
+	var st := _tile_at(a)
+	var gl := _tile_at(b)
+	if view.nav_blocked(gl.x, gl.y): return []
+	if _nav_los(view, a, b, st): return [b]
+	var tiles: Array[Vector2i] = view.nav_tiles(st, gl)
+	if tiles.is_empty(): return []
+	var gc := Vector3(gl.x + .5, b.y, gl.y + .5)
+	var pts = [gc]
+	if _nav_los(view, gc, b, gl): pts.append(b)
+	for i in range(tiles.size() - 2, 0, -1):
+		var k := tiles[i]
+		pts.push_front(Vector3(k.x + .5, 0, k.y + .5))
 	# string-pull
 	var out = []; var cur = a; var j = 0
 	while j < pts.size():
-		var far = j
-		for m in range(pts.size() - 1, j, -1):
+		var far := -1
+		for m in range(pts.size() - 1, j - 1, -1):
 			if _nav_los(view, cur, pts[m], st): far = m; break
+		if far < 0:
+			# Re-centre in a valid start tile when just outside normal wall clearance.
+			# A centreline check still forbids entering blocked tiles.
+			if not _nav_los(view, cur, pts[j], st, 0.0): return []
+			far = j
 		out.append(pts[far]); cur = pts[far]; j = far + 1
 	return out
-func _nav(_sim, view, desired: Vector3, gdt: float) -> Vector3:
-	var dtx = int(floor(desired.x)); var dtz = int(floor(desired.z))
-	if view.item_at_tile(dtx, dtz) != null and view.nav_blocked(dtx, dtz):
+
+func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false) -> Vector3:
+	var gt := _tile_at(desired)
+	if sim != null and view.item_at_tile(gt.x, gt.y) != null and view.nav_blocked(gt.x, gt.y):
 		var dy = desired.y
-		desired = _nearest_free(_sim, view, desired, _last_free); desired.y = dy
+		desired = _nearest_free(sim, view, desired, _last_free); desired.y = dy
+		gt = _tile_at(desired)
 	if nav_pos == null:
 		nav_pos = position - sep_off; nav_pos.y = desired.y
-		if nav_pos.distance_to(desired) > 3.0: nav_pos = desired
-	var d = nav_pos.distance_to(desired)
-	if d > 4.5: nav_pos = desired; nav_pts = []; return desired
-	var here = Vector2i(int(floor(nav_pos.x)), int(floor(nav_pos.z)))
-	var gt = Vector2i(int(floor(desired.x)), int(floor(desired.z)))
+		nav_replan = 0.0
+	_nav_yaw = INF
+	_nav_turning = false
+	if gdt <= 0.0: return nav_pos
+	var d: float = nav_pos.distance_to(desired)
+	var here := _tile_at(nav_pos)
 	nav_replan -= gdt
-	if _nav_los(view, nav_pos, desired, here):
+	if not view.nav_blocked(gt.x, gt.y) and _nav_los(view, nav_pos, desired, here):
 		nav_pts = [desired]
-	elif nav_pts.is_empty() or gt != nav_goal or nav_replan <= 0.0:
+		nav_goal = gt
+	elif gt != nav_goal or nav_replan <= 0.0:
 		nav_pts = _nav_plan(view, nav_pos, desired); nav_goal = gt; nav_replan = 0.4
-	else:
-		nav_pts[nav_pts.size() - 1] = desired
 	var left = (1.5 + clampf(d - 0.4, 0.0, 1.5)) * gdt
 	while left > 0.0 and not nav_pts.is_empty():
 		var nx: Vector3 = nav_pts[0]
-		var dd = nav_pos.distance_to(nx)
-		if dd <= left:
-			nav_pos = nx; left -= dd; nav_pts.pop_front()
-		else:
-			nav_pos += (nx - nav_pos) / dd * left; left = 0.0
+		var dv: Vector3 = nx - nav_pos
+		var dd := dv.length()
+		if dd < .0001:
+			nav_pts.pop_front()
+			continue
+		if face_travel and Vector2(dv.x, dv.z).length() > .012:
+			var wanted := atan2(dv.x, dv.z)
+			if is_inf(_nav_yaw): _nav_yaw = rotate_toward(rotation.y, wanted, Sim.TURN_W * gdt)
+			if absf(Sim.angd(wanted, _nav_yaw)) > Sim.WALK_ANGLE:
+				_nav_turning = true
+				break
+		var stride := minf(dd, left)
+		var next: Vector3 = nav_pos + dv * (stride / dd)
+		# A route can become invalid when furniture is placed mid-step.
+		if not _nav_los(view, nav_pos, next, _tile_at(nav_pos), 0.0):
+			nav_pts.clear()
+			nav_replan = 0.0
+			break
+		nav_pos = next
+		left -= stride
+		if dd <= stride: nav_pts.pop_front()
 	nav_pos.y = desired.y
 	return nav_pos
 
@@ -730,7 +998,8 @@ func _vw_go_patient(sim, home: Vector3, r, pv = null, view = null) -> void:
 		break
 	if best.is_empty():
 		var d = P - home
-		best = [home + Vector3(d.x, 0, d.z).normalized() * .3]
+		var nearby: Vector3 = home + Vector3(d.x, 0, d.z).normalized() * .3
+		if not view or _nav_los(view, home, nearby, _tile_at(home), 0.0): best = [nearby]
 	vw_pts = best
 	if vw_pos == null: vw_pos = home; vw_home = home
 	vw_home_pts = best.duplicate(); vw_home_pts.reverse(); vw_home_pts.append(vw_home)
@@ -770,16 +1039,20 @@ func _vw_go_home(_sim, home: Vector3, view = null) -> void:
 	vw_pts = vw_home_pts.duplicate() if not vw_home_pts.is_empty() else [home]
 	if vw_pts.size() > 0: vw_pts[vw_pts.size() - 1] = home
 
-func _vw_step(gdt: float) -> Vector3:
+func _vw_step(gdt: float, view) -> Vector3:
 	var before: Vector3 = vw_pos
 	var left = 1.6 * gdt
 	while left > 0.0 and not vw_pts.is_empty():
 		var nx: Vector3 = vw_pts[0]
-		var d = vw_pos.distance_to(nx)
-		if d <= left:
-			vw_pos = nx; left -= d; vw_pts.pop_front()
-		else:
-			vw_pos = vw_pos + (nx - vw_pos) / d * left; left = 0.0
+		var d: float = vw_pos.distance_to(nx)
+		var step := minf(d, left)
+		var next: Vector3 = vw_pos.move_toward(nx, step)
+		if view and not _nav_los(view, vw_pos, next, _tile_at(vw_pos), 0.0):
+			vw_pts.clear()
+			return vw_pos - before
+		vw_pos = next
+		left -= step
+		if d <= step: vw_pts.pop_front()
 	if vw_pts.is_empty(): vw_arrived = true
 	return vw_pos - before
 var _lie_h = 0.61
@@ -822,18 +1095,32 @@ static func procQ(p) -> float:
 	var T: float = p.get("tT") if p.get("tT") else maxf(0.001, float(p.get("t", 1.0)))
 	return clampf(1.0 - float(p.t) / T, 0.0, 1.0)
 
-# 0.9.9: janitor's mop: grip in the right hand, the head wipes the floor left-right in front of the feet
+# 0.9.9+: janitor's mop: dense floor-contact brush head, curved push stroke, and closed two-hand grip around the shaft
 func _mop() -> Node3D:
 	if mop_node == null:
 		mop_node = Node3D.new()
-		Geo.cyl(mop_node, 0.014, 0.014, 1.3, Geo.mat(Color(0.55, 0.4, 0.25), 0.6), Vector3(0, -0.65, 0), 6)
-		var hm = Geo.mat(Color(0.86, 0.86, 0.8), 0.95)
-		Geo.box(mop_node, Vector3(0.34, 0.05, 0.1), Geo.mat(Color(0.2, 0.45, 0.8), 0.5), Vector3(0, -1.3, 0), 0.01)
-		for i in 11: Geo.box(mop_node, Vector3(0.03, 0.09, 0.11), hm, Vector3(-0.15 + i * 0.03, -1.37, 0.01 * (i % 2)), 0.01)
+		_ensure_unit_shadow()
+		if _nurse_sh_mat != null:
+			var spm := PlaneMesh.new(); spm.size = Vector2(0.48, 0.22)
+			Geo.mi(mop_node, spm, _nurse_sh_mat, Vector3(0, -0.004, 0), 0.0, false)
+		var bristle_mat = Geo.mat(Color("#dedcd2"), 0.95)
+		var sole_mat = Geo.mat(Color("#cbc8bc"), 0.96)
+		# Wide bottom contact pad + dense tufts sitting strictly above y=0 so bristles press on the floor, never under it
+		Geo.box(mop_node, Vector3(0.34, 0.012, 0.118), sole_mat, Vector3(0, 0.008, 0), 0.003).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		for i in 13:
+			Geo.box(mop_node, Vector3(0.028, 0.034, 0.126), bristle_mat, Vector3(-0.156 + i * 0.026, 0.022, 0.006 * (i % 2 - 0.5)), 0.005).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		Geo.box(mop_node, Vector3(0.354, 0.016, 0.124), Geo.mat(Color("#2b3138"), 0.65), Vector3(0, 0.041, 0), 0.004).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		Geo.box(mop_node, Vector3(0.336, 0.032, 0.108), Geo.mat(Color("#2b5b94"), 0.46), Vector3(0, 0.058, 0), 0.007).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		Geo.cyl(mop_node, 0.019, 0.024, 0.030, Geo.mat(Color("#414850"), 0.52), Vector3(0, 0.080, 0), 8).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mop_shaft_piv = Node3D.new()
+		mop_shaft_piv.position = Vector3(0, 0.082, 0)
+		mop_node.add_child(mop_shaft_piv)
+		Geo.cyl(mop_shaft_piv, 0.0135, 0.0135, 1.30, Geo.mat(Color("#8c6239"), 0.58), Vector3(0, 0.65, 0), 8)
+		Geo.cyl(mop_shaft_piv, 0.016, 0.016, 0.17, Geo.mat(Color("#2d3339"), 0.72), Vector3(0, 1.22, 0), 8)
 		mop_node.top_level = true
 		add_child(mop_node)
 	return mop_node
-func _mop_spot(sim, e):
+func _mop_spot(_sim, e):
 	var t = e.get("cl") if e.get("cl") else e.get("task")
 	if t == null: return null
 	var o = t.get("o")
@@ -842,22 +1129,66 @@ func _mop_spot(sim, e):
 	if t.get("k") == "wc" and o is Dictionary and o.get("sp") and o.sp.get("patient"):
 		return Vector3(float(o.sp.patient.x) + 0.5, 0, float(o.sp.patient.y) + 0.5)
 	return null
-func _mop_place() -> void:
-	var hi = skel.find_bone("hand_r")
-	if hi < 0: return
-	var hand: Vector3 = skel.global_transform * skel.get_bone_global_pose(hi).origin
-	var f: Vector3 = global_basis * Vector3(0, 0, 1)
-	var r: Vector3 = -global_basis.x
-	var T = Time.get_ticks_msec() / 1000.0
-	var c0: Vector3 = mop_target if mop_target != null else global_position + f * 0.75
-	var tip: Vector3 = c0 + r * (0.22 * sin(T * 3.2 + float(eid))) + f * (0.06 * cos(T * 6.4 + float(eid)))
-	tip.y = 0.06
-	var v: Vector3 = hand - tip
-	var y: Vector3 = v.normalized()
-	var x: Vector3 = y.cross(f).normalized()
-	if x.length() < 0.01: x = r
-	var z: Vector3 = x.cross(y).normalized()
-	mop_node.global_transform = Transform3D(Basis(x, y * (v.length() / 1.36), z), hand)
+func _mop_place(gdt := 0.016) -> void:
+	if skel == null or mop_node == null or mop_shaft_piv == null: return
+	var fwd_sk: Vector3 = (skel.global_basis.inverse() * global_basis * Vector3(0, 0, 1)).normalized()
+	var side_sk: Vector3 = Vector3.UP.cross(fwd_sk).normalized()
+	var ph := mop_phase * 4.1
+	var sweep := sin(ph)
+	var vel_lat := cos(ph)
+	# Curved crescent sweeping stroke: presses forward through the centre of the mess and arcs at turnarounds
+	var arc_fwd := 0.055 * (1.0 - sweep * sweep) - 0.035 + 0.032 * sin(ph * 2.0)
+	DisCue._rot(self, "spine_01", side_sk, 0.11)
+	DisCue._rot(self, "spine_02", side_sk, 0.17)
+	DisCue._rot(self, "spine_03", side_sk, 0.13)
+	DisCue._rot(self, "spine_03", Vector3.UP, -0.12 * sweep)
+	DisCue._rot(self, "Head", side_sk, 0.25)
+	DisCue._rot(self, "Head", Vector3.UP, -0.09 * sweep)
+	var fwd: Vector3 = global_basis * Vector3(0, 0, 1)
+	var rgt: Vector3 = -global_basis.x
+	var center_tip: Vector3 = global_position + fwd * 0.52
+	if mop_target != null:
+		var to_m: Vector3 = mop_target - global_position
+		to_m.y = 0.0
+		var f_dist := to_m.dot(fwd)
+		var r_dist := to_m.dot(rgt)
+		if f_dist > 0.18 and to_m.length() < 1.08:
+			center_tip = global_position + fwd * clampf(f_dist - 0.055, 0.34, 0.62) + rgt * clampf(r_dist, -0.22, 0.22)
+	var tip: Vector3 = center_tip + rgt * (0.20 * sweep) + fwd * arc_fwd
+	tip.y = 0.007 + 0.005 * pow(absf(sweep), 4.0)
+	if mop_tip_world != Vector3.INF and gdt > 0.0005:
+		mop_vel_world = (tip - mop_tip_world) / gdt
+	else:
+		mop_vel_world = rgt * (0.86 * vel_lat)
+	mop_tip_world = tip
+	mop_head_yaw = rotation.y - 0.24 * sweep
+	var head_basis := Basis(Vector3.UP, mop_head_yaw) * Basis(Vector3.FORWARD, -0.09 * vel_lat) * Basis(Vector3.RIGHT, 0.05)
+	mop_node.global_transform = Transform3D(head_basis, tip)
+	var s0: Vector3 = mop_shaft_piv.global_position
+	var top_anchor: Vector3 = global_transform * Vector3(0.05 - 0.04 * sweep, 1.20, 0.24)
+	var dir_up: Vector3 = (top_anchor - s0).normalized()
+	var sx: Vector3 = dir_up.cross(fwd).normalized()
+	if sx.length() < 0.01: sx = rgt
+	var sz: Vector3 = sx.cross(dir_up).normalized()
+	mop_shaft_piv.global_transform = Transform3D(Basis(sx, dir_up, sz), s0)
+	var inv_sk := skel.global_transform.affine_inverse()
+	var shaft_l: Vector3 = s0 + dir_up * 1.18
+	var shaft_r: Vector3 = s0 + dir_up * 0.97
+	# Offset wrists slightly behind/outside the handle and aim hand -> middle_03 across the wood so palms wrap the shaft
+	var wrist_l: Vector3 = shaft_l + global_basis.x * 0.036 - fwd * 0.024
+	var wrist_r: Vector3 = shaft_r - global_basis.x * 0.036 - fwd * 0.024
+	var pole_l: Vector3 = skel.global_basis.inverse() * (global_basis * Vector3(0.65, -0.14, -0.45))
+	var pole_r: Vector3 = skel.global_basis.inverse() * (global_basis * Vector3(-0.72, 0.04, -0.38))
+	_ik2("upperarm_l", "hand_l", inv_sk * wrist_l, 1.0, pole_l)
+	_ik2("upperarm_r", "hand_r", inv_sk * wrist_r, 1.0, pole_r)
+	var hl_i := skel.find_bone("hand_l"); var ml_i := skel.find_bone("middle_03_l")
+	if hl_i >= 0 and ml_i >= 0:
+		var wrap_l: Vector3 = shaft_l - global_basis.x * 0.042 + fwd * 0.042 - dir_up * 0.022
+		_aim(hl_i, ml_i, inv_sk * wrap_l, 1.0)
+	var hr_i := skel.find_bone("hand_r"); var mr_i := skel.find_bone("middle_03_r")
+	if hr_i >= 0 and mr_i >= 0:
+		var wrap_r: Vector3 = shaft_r + global_basis.x * 0.042 + fwd * 0.042 - dir_up * 0.022
+		_aim(hr_i, mr_i, inv_sk * wrap_r, 1.0)
 
 func _pill() -> Node3D:
 	if pill == null:
@@ -878,16 +1209,32 @@ func _bed_of(view, sp):
 				return it
 	return null
 
+func _bathroom_fixture(view, room_id, key: String) -> Node3D:
+	if view == null or view.wb == null: return null
+	for it in view.wb.items_nodes.get(room_id, []):
+		if it.t.k == key: return it.piv
+	return null
+
+func _align_plain_chair(cushion: Vector3, weight: float) -> void:
+	if skel == null or thigh_l < 0: return
+	var right := skel.find_bone("thigh_r")
+	if right < 0: return
+	var hips := (skel.get_bone_global_pose(thigh_l).origin + skel.get_bone_global_pose(right).origin) * .5
+	var adjustment := to_local(cushion) - to_local(skel.to_global(hips))
+	adjustment.y = 0.0
+	model.position += adjustment.limit_length(.24) * weight
+
 func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	var tgt = Vector3(float(e.x) + 0.5, 0.0, float(e.y) + 0.5)
 	var yaw: float = e.get("yaw", 0.0)
 	var anim = "Idle"
 	var spd = 1.0
 	var st: String = e.state
+	if st == "staff_wc": st = str(e.get("wc_phase", st))
 	var v: float = e.get("v", 0.0)
 	var vs = e.get("vs")
 	cue_vs = vs
-	var moving = e.get("path") != null and e.path.size() > 0 and v > 0.03
+	var moving = e.get("path") != null and e.path.size() > 0 and v > 0.03 and not e.get("turning", false)
 	var want_lie = 0.0
 	var lie_h = 0.61
 	var hs_target = 1.0
@@ -895,26 +1242,62 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	var show_ticket = false
 	var want_mask = false
 	var hose_to = null
+	var moon_stomp := 0.0
+	var recovery_time := -1.0
 	var show_tube = false
 	var want_mop = false
+	var want_wrench = false
+	var want_scalpel = false
+	var want_drape = false
+	var chair_cushion := Vector3.INF
+	var fixture: Node3D
+	var wc_gesture := st in ["wcL", "wcF", "wcD", "wc4"]
+	var wash_second_hand := Vector3.INF
 	rush_vis = e.get("rush") == true and st == "wc1"
-	_sync_thought(e)
+	var cam_zoom: float = float(view.cam.size) if (view != null and view.cam != null) else 24.0
+	_sync_thought(sim, e, cam_zoom)
 	retch_t = maxf(0.0, retch_t - gdt)
 	reach_r = Vector3.INF; reach_world = Vector3.INF; reach_w = 0.0; reach_left = false; clip_w = 0.0
 	seated = vs != null
 	lab_sit = false
 	shock_t = maxf(0.0, shock_t - gdt)
-	if st == "dead":
+	if st == "dead" and not e.get("transport", {}).get("moving", false):
 		anim = "Death01"
 		if e.get("body") == "carry": tgt.y = 0.95
 		if cur == anim_name("Death01") and ap.current_animation_position >= ap.current_animation_length - 0.08: spd = 0.0
+	elif st == "stretcher" or (st in ["partner_wait", "partner_board"] and e.get("board_on_stretcher")) or (st == "dead" and e.get("transport", {}).get("moving", false)):
+		tgt = view.ambulance_view.patient_position(sim, e)
+		yaw = view.ambulance_view.patient_yaw(e)
+		want_lie = 1.0
+		lie_h = 0.79
+		lie_direct = true
+		spd = .2
+		_seat_w = 0.0
+	elif st == "ambulance_walkout":
+		tgt = view.ambulance_view.patient_position(sim, e)
+		yaw = PI
+		anim = "Walk"
+		spd = .75
+		_seat_w = 0.0
+	elif st == "partner_board":
+		tgt = view.ambulance_view.patient_position(sim, e)
+		yaw = -PI / 2.0
+		anim = "Walk"
+		spd = .88
+	elif not is_staff and st == "queue" and e.dis == "finish_fever" and vs == null and not moving:
+		anim = "Jog_Fwd"
+		spd = .84
 	elif vs:
 		var pose: String = vs.pose
 		var T: float = SEAT_T.get(pose, 0.9)
 		var k: float = clampf(float(vs.t) / T, 0.0, 1.0)
 		var sp = vs.get("sp")
 		if not is_same(vs, _vs_ref):
-			_vs_ref = vs; _vs_from = position - sep_off; _vs_via = null
+			_vs_ref = vs; _vs_from = position - sep_off
+			_seat_entry_blocked = false
+			_chair_pos = _vs_from; _chair_stand = null; _chair_retry = 0.0
+			_chair_k = 0.0 if vs.ph == "down" else 1.0
+			_vs_pts.clear()
 		if pose == "lie":
 			var b = _bed_of(view, sp)
 			var lk = 1.0 if vs.ph == "sat" else (k if vs.ph == "down" else 1.0 - k)
@@ -967,85 +1350,156 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var f = Vector3(sin(syaw), 0, cos(syaw))
 			var A = Vector3(float(sp.x) + .5, 0, float(sp.y) + .5)
 			var M = A + f * float(SIT_F.get(sk, .2))
+			if sk == "chair" and not is_staff and st == "treat": chair_cushion = M
 			var SD = float(STAND_F.get(sk, .65))
 			var Sx = A + f * SD
-			if not is_same(_vs_side_ref, vs):
-				_vs_side_ref = vs; _vs_side = _side_approach(sim, view, A, f)
-			if _vs_side != Vector3.ZERO: Sx = A + _vs_side * (.5 if (_vs_from - A).length() < .8 else .62) + f * .06
 			_seat_h = float(SEAT_H.get(sk, .5))
-			if vs.ph == "down":
-				if _vs_via == null and _vs_side != Vector3.ZERO: _vs_via = Vector3.INF
-				if _vs_via == null:
-					var along = (_vs_from - A).dot(f)
-					_vs_via = (A + Vector3(-f.z, 0, f.x) * 1.05 + f * SD) if along < SD * .45 and (_vs_from - Sx).length() > .3 else Vector3.INF
-				if k < .42:
-					var a2 = ease01(k / .42)
-					var pts = [_vs_from, Sx] if _vs_via == Vector3.INF else [_vs_from, _vs_via, Sx]
-					# 0.9.9: the walk to the seat goes around furniture (desks, counters, scanners, benches)
-					if not is_same(_vs_pts_ref, vs):
-						_vs_pts_ref = vs; _vs_pts = pts
-						if view:
-							var clear = true
-							for i in range(1, pts.size()):
-								if not _nav_los(view, pts[i - 1], pts[i], Vector2i(int(floor(_vs_from.x)), int(floor(_vs_from.z)))): clear = false
-							if not clear: _vs_pts = [_vs_from] + _nav_plan(view, _vs_from, Sx)
-					pts = _vs_pts
-					tgt = _polyline(pts, a2)
-					var dv = tgt - position
-					var walking = (tgt - Sx).length() > .05
-					anim = "Walk" if walking else "Idle"
-					spd = 0.8
-					yaw = atan2(dv.x, dv.z) if walking and Vector2(dv.x, dv.z).length() > .002 else lerp_angle(rotation.y, syaw, minf(1.0, gdt * 10.0))
-					_seat_w = 0.0
-				else:
-					var b2 = ease01((k - .42) / .58)
-					tgt = Sx.lerp(M, b2); yaw = syaw
-					anim = "Sitting_Enter"; spd = _clip_len("Sitting_Enter") / maxf(.2, T * .58)
+			if _chair_k < 1.0 and vs.ph == "up":
+				_chair_k = move_toward(_chair_k, 0.0, gdt / maxf(.2, T * .58))
+				_seat_w = ease01(_chair_k)
+				tgt = _chair_pos.lerp(M, _seat_w); yaw = rotation.y
+				anim = "Sitting_Exit" if _seat_w > 0.0 else "Idle"
+			elif _chair_k < 1.0:
+				# The simulation's seat clock can finish while the model is
+				# detouring. Finish walking before entering the sit animation.
+				_chair_retry -= gdt
+				if _chair_stand == null and _chair_retry <= 0.0:
+					_vs_pts = _chair_route(view, A, M, Sx, f)
+					_chair_retry = .4
+					_seat_entry_blocked = _vs_pts.is_empty()
+					if not _seat_entry_blocked: _chair_stand = _vs_pts.back()
+				while not _vs_pts.is_empty() and _chair_pos.distance_squared_to(_vs_pts[0]) < .000001:
+					_vs_pts.pop_front()
+				tgt = _chair_pos; yaw = rotation.y; _seat_w = 0.0
+				if not _vs_pts.is_empty():
+					var delta: Vector3 = _vs_pts[0] - _chair_pos
+					var goal_yaw := atan2(delta.x, delta.z)
+					yaw = rotate_toward(rotation.y, goal_yaw, Sim.TURN_W * gdt)
+					anim = "Walk"; spd = .5
+					if absf(Sim.angd(goal_yaw, yaw)) <= Sim.WALK_ANGLE:
+						var next := _chair_pos.move_toward(_vs_pts[0], 2.2 * gdt)
+						var pass_tile := _tile_at(A) if footing and _tile_at(_vs_pts[0]) == _tile_at(A) else _tile_at(_chair_pos)
+						if view == null or _nav_los(view, _chair_pos, next, pass_tile, 0.0):
+							_chair_pos = next; tgt = next; spd = 1.4
+						else:
+							_chair_stand = null; _vs_pts.clear()
+				elif _chair_stand != null:
+					yaw = rotate_toward(rotation.y, syaw, Sim.TURN_W * gdt)
+					if absf(Sim.angd(syaw, yaw)) <= Sim.WALK_ANGLE:
+						_chair_k = move_toward(_chair_k, 1.0, gdt / maxf(.2, T * .58))
+					var b2 := ease01(_chair_k)
+					tgt = _chair_pos.lerp(M, b2)
+					anim = "Sitting_Enter" if _chair_k > 0.0 else "Walk"
+					spd = _clip_len("Sitting_Enter") / maxf(.2, T * .58) if _chair_k > 0.0 else .5
 					_seat_w = b2
 					_chair_slide(view, vs, A, f, 0.2 * sin(PI * b2))
 			elif vs.ph == "up":
 				yaw = syaw
+				if _chair_stand == null:
+					_chair_pos = M
+					var exit_route := _chair_route(view, A, M, Sx, f)
+					_chair_stand = exit_route.back() if not exit_route.is_empty() else M
 				anim = "Sitting_Exit"; spd = _clip_len("Sitting_Exit") / maxf(.2, T * .8)
-				tgt = M if k < .3 else M.lerp(Sx, ease01((k - .3) / .45))
+				tgt = M if k < .3 else M.lerp(_chair_stand, ease01((k - .3) / .45))
 				_seat_w = 1.0 - ease01(k / .75)
 				# 0.9.9: the chair slides back as the patient rises, so they step out in front of it, then it is pushed back in
 				_chair_slide(view, vs, A, f, 0.26 * (ease01(k / .35) if k < .6 else 1.0 - ease01((k - .6) / .4)))
 			else:
 				tgt = M; yaw = syaw; _seat_w = 1.0
-				anim = "Sitting_Idle"
-				if st == "treat" or (is_staff and st == "work" and _patient_in_room(sim, e)): anim = "Sitting_Talking"
+				anim = _sitting_clip(sim, e, view)
+	elif wc_gesture:
+		anim = "Idle"
+		fixture = _bathroom_fixture(view, e.get("wcRoom"), "sink" if st == "wc4" else "wc")
+		if fixture:
+			var oa: Dictionary = e.oa if e.get("oa") else {}
+			var progress := 1.0 - clampf(float(e.t) / 3.2, 0.0, 1.0) if st == "wc4" else clampf(float(oa.get("t", 0.0)) / maxf(.05, float(oa.get("T", 1.0))), 0.0, 1.0)
+			var weight := ease01(progress / .20) * (1.0 - ease01((progress - .79) / .21))
+			var point := Vector3(.0, .55, .20)
+			var base := Vector3(0, 0, .69)
+			if st == "wcF":
+				base = Vector3(.49, 0, .29)
+				point = Vector3(.02, .876, -.32)
+			elif st == "wc4":
+				base = Vector3(0, 0, .69)
+				var rub := sin(progress * TAU * 5.0) * .04
+				point = Vector3(-.06, .93, -.12 + rub)
+				wash_second_hand = fixture.to_global(Vector3(.055, .941, -.14 - rub))
+			else:
+				var arc := sin(progress * PI * .76)
+				if st == "wcD": arc = sin((1.0 - progress) * PI * .76)
+				point = Vector3(.0, .55 + arc * .32, .21 - arc * .32)
+			tgt = tgt.lerp(fixture.to_global(base), ease01(progress / .22))
+			reach_world = fixture.to_global(point)
+			reach_w = weight
+			yaw = atan2(reach_world.x - tgt.x, reach_world.z - tgt.z)
 	elif e.get("oa") or e.get("wash"):
 		anim = "Interact"
 	elif moving:
-		anim = "Walk_Formal" if kind == "doctor" else "Walk"
+		anim = "Walk"
 		if v > 1.9: anim = "Jog_Fwd"
 		spd = clampf(v / (WALK_SPEED if anim != "Jog_Fwd" else 2.6), 0.35, 1.8)
 	elif e.get("turning"):
 		anim = "Walk"; spd = 0.5
 	elif is_staff and e.get("mop"):
-		anim = "Push"; want_mop = true
-		# 1.0.0: stand next to the mess (not on it) facing it, so the mop head wipes right over the puddle / litter / toilet
+		anim = "Idle"; spd = 0.85; want_mop = true
+		mop_phase += gdt
+		# Stand next to the mess on the approach side and keep facing it without turning away to step back
 		var M = _mop_spot(sim, e)
+		var pos_clean: Vector3 = position - sep_off
+		pos_clean.y = 0.0
 		if M != null:
-			mop_target = M
-			var dv: Vector3 = M - tgt; dv.y = 0
-			var dn: Vector3 = dv.normalized() if dv.length() > 0.2 else Vector3(sin(yaw), 0, cos(yaw))
-			var B = M - dn * 0.72
-			if view:
-				for k in 8:
-					var c = M - dn.rotated(Vector3.UP, (k + 1) / 2 * (PI / 4) * (1 if k % 2 == 0 else -1)) * 0.72 if k > 0 else B
-					if not view.nav_blocked(int(floor(c.x)), int(floor(c.z))): B = c; break
-			tgt = B
-			var tk = e.get("cl") if e.get("cl") else e.get("task")
-			if tk and tk.get("k") == "wc": mop_target = M + (B - M).normalized() * 0.3   # the floor round the bowl
-			var fm: Vector3 = M - B
-			yaw = atan2(fm.x, fm.z)
-	elif is_staff and e.type == "handyman" and st == "do":
+			if mop_face == Vector3.INF or mop_face.distance_to(M) > 0.25 or mop_stand == Vector3.INF:
+				mop_face = M
+				var away: Vector3 = pos_clean - M
+				away.y = 0.0
+				if away.length() > 0.18:
+					away = away.normalized()
+				else:
+					away = -Vector3(sin(rotation.y), 0, cos(rotation.y))
+				var B: Vector3 = M + away * 0.56
+				if view:
+					var angles := [0.0, PI / 4.0, -PI / 4.0, PI / 2.0, -PI / 2.0, 3.0 * PI / 4.0, -3.0 * PI / 4.0, PI]
+					for ang in angles:
+						var c: Vector3 = M + away.rotated(Vector3.UP, ang) * 0.56
+						if not view.nav_blocked(floori(c.x), floori(c.z)):
+							B = c
+							break
+				mop_stand = B
+				var tk = e.get("cl") if e.get("cl") else e.get("task")
+				mop_target = M + (B - M).normalized() * 0.28 if (tk and tk.get("k") == "wc") else M
+				var fm: Vector3 = mop_target - B
+				mop_yaw = atan2(fm.x, fm.z) if Vector2(fm.x, fm.z).length() > 0.05 else rotation.y
+			tgt = pos_clean.move_toward(mop_stand, 1.35 * gdt)
+			yaw = mop_yaw
+		else:
+			mop_target = null
+			tgt = pos_clean
+			yaw = rotation.y
+	elif is_staff and e.type == "handyman" and (st == "do" or st == "fix"):
 		anim = "Fixing_Kneeling"
+		var tk_h = e.get("task")
+		if (tk_h is Dictionary and str(tk_h.get("k", "")) == "fix") or st == "fix":
+			want_wrench = true
+			if view != null and tk_h is Dictionary and tk_h.get("o") != null:
+				var m_fix = view.machine_of(int(tk_h.get("o", -1)), ["pumpmachine", "inflator", "elchair", "scanner", "xray", "dnaseq", "rebootpod", "cabinet"])
+				if m_fix != null and is_instance_valid(m_fix.piv):
+					var d_fix: Vector3 = m_fix.piv.global_position - tgt
+					if Vector2(d_fix.x, d_fix.z).length() > 0.12:
+						yaw = atan2(d_fix.x, d_fix.z)
 	elif is_staff and e.type == "orderly" and st == "pick":
 		anim = "Crouch_Idle"
+	elif is_staff and st == "stretcher_handoff":
+		anim = "Idle"
 	elif is_staff and st == "work":
-		var r = sim.room_by_id(e.get("room"))
+		var duty = sim.room_by_id(e.get("room"))
+		var r = duty
+		if duty and (duty.type == "intake_doctor" or Sim.Theatre.POSTS.has(duty.type)):
+			r = sim.room_by_id(duty.par)
+			if r:
+				for slot in sim.v25Group(r):
+					if slot.busy != null:
+						r = slot
+						break
 		var p = null
 		if r:
 			for q in sim.S.pats:
@@ -1055,6 +1509,12 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					if q.get("room") == r.id and q.state == "enter":
 						if vw_goal != "pat": _vw_go_patient(sim, tgt, r)
 						break
+		var transfer = sim.pat_by_id(e.get("receive_patient")) if float(e.get("receive_until", 0.0)) > sim.S.t else null
+		if p == null and transfer and transfer.get("transport"):
+			var incoming: Vector3 = view.ambulance_view.patient_position(sim, transfer)
+			var toward: Vector3 = incoming - tgt
+			anim = "Interact" if e.type == "nurse" else "Idle_Talking"
+			if Vector2(toward.x, toward.z).length() > .1: yaw = atan2(toward.x, toward.z)
 		if p:
 			var qq = procQ(p)
 			# face the patient (lying patients: their body centre on the bed/table)
@@ -1066,11 +1526,20 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 				"pharmacy":
 					anim = "Interact" if qq > .4 and qq < .86 else "Idle_Talking"
 					show_pill = qq > .3 and qq < .8
-				"surgery", "transplant":
-					# operating: hands busy over the table the whole time, short pause at the end
-					anim = "Interact" if qq > .08 and qq < .92 else "Idle_Talking"
-					spd = 0.8
+				"surgery", "neurosurgery", "transplant":
+					var role_window := Vector2(.18, .83)
+					match duty.type:
+						"theatre_doctor": role_window = Vector2(.28, .67)
+						"theatre_nurse": role_window = Vector2(.06, .44)
+						"theatre_assistant": role_window = Vector2(.55, .93)
+					anim = "Interact" if qq > role_window.x and qq < role_window.y else "Idle"
+					spd = .8 if e.type == "doctor" else .65
 					want_mask = true
+					want_scalpel = (e.type == "doctor" and anim == "Interact")
+				"psych":
+					anim = "Idle_Talking"
+					if not seated:
+						clip_w = 0.85
 				"inflate", "pump":
 					# 0.9.7: doctor walks to the machine's other side, faces the patient across it and works the panel
 					anim = "Idle"
@@ -1135,7 +1604,10 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		var q2 = procQ(e)
 		anim = "Idle_Talking"
 		if r2:
-			view.set_room_k(r2.id, ease01(q2 / .12) * (1.0 - ease01((q2 - .88) / .12)), false)
+			var k_room: float = ease01(q2 / .12) * (1.0 - ease01((q2 - .88) / .12))
+			view.set_room_k(r2.par if r2.get("par") else r2.id, k_room, false)
+			if r2.type in ["surgery", "neurosurgery", "transplant"]:
+				want_drape = (lie_k > 0.85 and q2 > 0.08 and q2 < 0.92)
 			match r2.type:
 				"pharmacy":
 					if q2 > .6 and q2 < .92: anim = "Interact"
@@ -1161,7 +1633,9 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					var on = q2 > .16 and q2 < .86
 					if mach and on: hose_to = mach
 					var u = clampf((q2 - .18) / .62, 0, 1)
-					if r2.type == "inflate" or not str(e.get("dis")) in ["balloonhead", "cloudhead"]:
+					if dis_k == "moonboots":
+						pass # The hose goes to a boot, not the head.
+					elif r2.type == "inflate" or not str(e.get("dis")) in ["balloonhead", "cloudhead"]:
 						hs_target = 1.0 + .9 * sin(u * PI) + .06 * sin(u * 40.0) * float(on)
 					else: hs_target = lerpf(1.0, 1.0 / maxf(1.0, head_k), ease01(u)) + .05 * sin(u * 40.0) * float(on)
 				"xray", "reboot":
@@ -1184,6 +1658,10 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					anim = "Hit_Chest" if fmod(float(e.t), 1.2) < 0.33 else "Idle"
 				"psych":
 					anim = "Idle_Talking"
+				"colors":
+					anim = "Idle"
+					if q2 > 0.18 and q2 < 0.86:
+						yaw = fmod(float(e.t) * 2.4, TAU)
 				"lab":
 					# blood draw: sit on the stool, lay the right arm on the counter, nurse takes blood from the vein
 					lab_sit = true; _seat_h = .5
@@ -1201,9 +1679,22 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					if q2 > .45 and q2 < .7: anim = "Interact"
 					show_ticket = q2 >= .6
 	elif st == "leave" and e.get("react") and float(e.react.get("t", 9)) < 2.75:
-		# REACT46: look (1.0) -> dance (to 2.3) -> settle
 		var rt = float(e.react.t)
-		anim = "Idle_Talking" if rt < 1.0 else ("Dance" if rt < 2.3 else "Idle")
+		if healed_look and DisCue.QUIET_RECOVERY.has(e.dis):
+			recovery_time = rt
+		else:
+			anim = "Idle_Talking" if rt < 1.0 else ("Dance" if rt < 2.3 else "Idle")
+		if e.dis == "moonboots" and rt < .73:
+			anim = "Idle"
+			var step_phase := fmod(rt, .32) / .32
+			moon_stomp = .065 * sin(step_phase * PI)
+	elif st == "crisis" and not moving:
+		anim = "Idle_Talking"
+		if not is_staff:
+			var time := fmod(maxf(0.0, float(e.crisis_time) - 3.0), 3.5)
+			if float(e.crisis_time) >= 3.0 and time < .55:
+				anim = "Interact"
+				moon_stomp = .075 * sin(PI * time / .55)
 	elif shock_t > 0.0 and not moving:
 		anim = "Hit_Head" if shock_t > 1.15 else "Idle"
 		var d = shock_at - tgt
@@ -1242,12 +1733,30 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		model.position = Vector3(0, _gy, 0)
 	if dis_k == "rubberknee" and moving and lie_k < .05: model.position.y += absf(sin(Time.get_ticks_msec() * .009)) * .1
 	if dis_k == "jellyspine" and lie_k < .05: model.rotation.z = sin(Time.get_ticks_msec() * .006) * .07
-	if badge: badge_tick(st != "dead")
+	model.position.y += moon_stomp
 	# 0.9.7: people standing in the reception line face the desk
 	if not is_staff and vs == null and st == "queue" and not moving and e.get("wsp") != null and e.get("dir") != null:
 		yaw = lerp_angle(rotation.y, dir_yaw(e.dir), minf(1.0, gdt * 6.0 + 0.05))
+	var idle_in_line: bool = not is_staff and vs == null and st == "queue" and not moving and e.path.is_empty()
+	var wait_style := posmod(hash(eid + 379), 5) if idle_in_line else -1
+	var wait_cycle := fmod(float(sim.S.t) + float(eid % 23), 12.0 + maxf(0.0, wait_style))
+	var wait_weight := sin(PI * clampf((wait_cycle - 8.0) / 2.05, 0.0, 1.0))
+	if wait_style == 4 and wait_weight > .01 and not cue.get("active", false):
+		var room = sim.room_by_id(e.room)
+		if room:
+			var door = sim.doorOut(room)
+			var line := Vector2(float(door.x) - float(e.x), float(door.y) - float(e.y))
+			if line.length_squared() > .1:
+				yaw = lerp_angle(yaw, atan2(line.x, line.y), wait_weight * .4)
+	var bubble_only = e.get("bubble_line")
+	var speech = e.get("story_line") if e.get("story_line") else (bubble_only if bubble_only else e.get("break_line"))
+	if not is_staff and bool(e.get("vip", false)) and st == "vip":
+		clip_w = maxf(clip_w, 0.92 if float(e.get("vip_pause", 0.0)) > 0.0 else 0.42)
+	if speech and not moving and st not in ["enter", "treat", "dead", "escort", "crisis"]:
+		if vs == null: anim = "Idle_Talking"
+		elif vs.ph == "sat" and vs.pose == "sit": anim = "Sitting_Talking"
 	# view-side: a walking body stops at the edge of solid furniture instead of walking through it
-	if vs == null and lie_k < 0.05 and vw_pos == null and view and st != "dead":
+	if vs == null and lie_k < 0.05 and vw_pos == null and view and st not in ["dead", "ambulance_walkout", "stretcher"]:
 		var tx = int(floor(tgt.x)); var tz = int(floor(tgt.z))
 		var it = view.item_at_tile(tx, tz)
 		var bad = it != null and not it.get("soft") and str(it.k) != "plant"
@@ -1260,13 +1769,17 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			_last_free = tgt
 	if vw_pos != null:
 		if vw_goal == "pat" and not (is_staff and (st == "work" or st == "idle")): _vw_go_home(sim, tgt, view)
-		if vw_goal == "home" and vw_pts.is_empty(): vw_pts = [tgt]
-		var mv = _vw_step(gdt)
+		var mv = _vw_step(gdt, view)
 		if mv.length() > 0.0005:
 			anim = "Walk"; spd = 0.95
 			yaw = lerp_angle(rotation.y, atan2(mv.x, mv.z), minf(1.0, gdt * 10.0 + 0.1))
 			reach_w = 0.0; show_tube = false
 		elif vw_goal == "home":
+			# Resume regular navigation from the last safe point, not from the
+			# duty spot. A blocked route home must never turn into a teleport.
+			nav_pos = vw_pos
+			nav_pts.clear()
+			nav_replan = 0.0
 			vw_pos = null; vw_goal = ""
 		if vw_pos != null: tgt = vw_pos
 	# 0.9.7: reception overflow waits outside the entrance as a loose group, not a row on the facade line
@@ -1274,19 +1787,40 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if not is_staff and vs == null and st == "queue" and e.get("wsp") != null and float(e.y) >= float(sim.S.h - 1) - 0.01:
 		var hsh = (eid * 2654435761) % 1000
 		lw = Vector3((float(hsh % 10) / 9.0 - 0.5) * 0.7, 0, 0.5 + float(hsh / 10 % 10) / 9.0 * 1.6)
+		if absi(floori(tgt.x) - int(sim.S.ent.x)) == 2: lw.z = .25 # stop before the entrance planters
 	loose_off = loose_off.lerp(lw, minf(1.0, gdt * 1.5))
 	tgt += loose_off
+	if not want_mop and mop_face != Vector3.INF:
+		mop_face = Vector3.INF
+		mop_stand = Vector3.INF
+		mop_target = null
+		mop_tip_world = Vector3.INF
+		mop_vel_world = Vector3.ZERO
+		mop_phase = 0.0
 	# 0.9.9: shared visual collision layer: the body follows the sim position but never cuts through furniture
-	if vs == null and lie_k < 0.05 and vw_pos == null and st != "dead" and view and e.get("body") == null:
-		var np = _nav(sim, view, tgt, gdt)
-		var dvn: Vector3 = np - position
-		if np.distance_to(tgt) > 0.12 and Vector2(dvn.x, dvn.z).length() > 0.25 * gdt:
-			if not anim.begins_with("Walk") and anim != "Jog_Fwd": anim = "Walk_Formal" if kind == "doctor" else "Walk"; spd = 0.9
-			yaw = lerp_angle(rotation.y, atan2(dvn.x, dvn.z), minf(1.0, gdt * 10.0 + 0.1))
+	if want_mop:
+		nav_pos = tgt
+		nav_pts.clear()
+		nav_replan = 0.0
+	elif vs == null and not wc_gesture and lie_k < 0.05 and vw_pos == null and st not in ["dead", "ambulance_walkout", "stretcher", "partner_board"] and view and e.get("body") == null:
+		var normal_walk: bool = st != "treat" and not e.get("oa") and not e.get("wash")
+		var from: Vector3 = nav_pos if nav_pos != null else position - sep_off
+		var np = _nav(sim, view, tgt, gdt, normal_walk)
+		var step: float = Vector2(np.x - from.x, np.z - from.z).length()
+		if normal_walk and not is_inf(_nav_yaw):
+			yaw = _nav_yaw
+			if _nav_turning and step < .001:
+				anim = "Walk"; spd = .5
+			elif step > .003 and (np.distance_to(tgt) > .12 or not moving):
+				anim = "Walk"
+				spd = clampf(step / maxf(.001, gdt * WALK_SPEED), .35, 1.8)
+		elif normal_walk and moving and step < .001:
+			anim = "Idle"
 		tgt = np
 	else:
 		nav_pos = null; nav_pts = []
 	if gdt > 0.0001: vel = vel.lerp((tgt - _prev_tgt) / gdt, minf(1.0, gdt * 8.0)) if _prev_tgt != Vector3.INF else Vector3.ZERO
+	var has_previous_pose: bool = _prev_tgt != Vector3.INF
 	_prev_tgt = tgt
 	position = tgt
 	if _dbg_thru and view and ((vs == null and lie_k < 0.05 and _seat_w < 0.05) or (vs != null and anim.begins_with("Walk"))) and st != "dead" and e.get("body") == null:
@@ -1295,11 +1829,25 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var bi = view.item_at_tile(bx, bz)
 			print("THRU ", kind, " ", st, " ", bi.k if bi else "wall", " vw ", vw_pos != null, " vs ", vs.pose + ":" + vs.ph if vs else "-")
 			if OS.get_environment("DBG_THRU") == "2": print("  THRUD id ", eid, " tgt ", tgt, " e ", e.x, ",", e.y, " navpts ", nav_pts, " anim ", anim, " lie ", lie_k, " sw ", _seat_w, " path ", e.get("path"))
+	if vs == null and st != "dead" and has_previous_pose:
+		yaw = rotate_toward(rotation.y, yaw, Sim.TURN_W * gdt)
 	rotation.y = yaw
 	if show_pill or pill: _pill().visible = show_pill
 	if want_mop or mop_node: _mop().visible = want_mop
 	if show_tube or tube: _tube().visible = show_tube
-	if want_mask or mask: _mask().visible = want_mask
+	if want_wrench or wrench_prop != null: _wrench().visible = want_wrench
+	if want_scalpel or scalpel_prop != null: _scalpel().visible = want_scalpel
+	if want_drape or surg_drape_node != null:
+		var dr_n: Node3D = _surg_drape()
+		dr_n.visible = want_drape and lie_k > 0.5
+		if dr_n.visible:
+			dr_n.position = Vector3(0.0, _lie_h + 0.135, -0.04)
+	if is_staff:
+		set_isolation_gear(Sim.Enteric.protected_worker(sim, e))
+		var duty = sim.room_by_id(e.get("room"))
+		if duty and st == "work":
+			want_mask = want_mask or Sim.Theatre.is_operating(duty.type) or Sim.Theatre.POSTS.has(duty.type) or duty.type == "epidemiology"
+	if want_mask or mask: _mask().visible = want_mask and not _isolation_gear
 	if clip_w > 0.01 or clip_l or clip_r:
 		var cl = clip_w > 0.01 and not reach_left
 		var cr = clip_w > 0.01 and reach_left
@@ -1307,25 +1855,79 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		if cr or clip_r: _clipboard(false).visible = cr
 	if show_ticket or ticket: _ticket().visible = show_ticket or (ticket != null and ticket.visible and st != "treat" and st != "dead" and st != "leave" and vs == null)
 	if not cue.is_empty():
+		if cue.has("story_time"): DisCue.StorySymptoms.advance(self, e, gdt, procQ(e))
 		spd = DisCue.speed(self, spd, anim.begins_with("Walk"))
-		DisCue.tick(self, gdt, anim.begins_with("Walk"))
+		var free_to_gesture: bool = not st.begins_with("wc") and st not in ["dead", "crisis", "treat", "sync_partner"] and e.get("body") == null
+		DisCue.tick(self, gdt, anim.begins_with("Walk") or anim.begins_with("Jog"), free_to_gesture)
+	if is_staff and not moving and not seated and st in ["work", "idle"] and float(e.get("_polish_until", 0.0)) > float(sim.S.t):
+		anim = "Interact"
+		spd = 0.92
+	if anim.begins_with("Walk"):
+		if is_staff and float(e.get("fat", 0.0)) >= 68.0:
+			var fat_k: float = clampf((float(e.get("fat", 0.0)) - 68.0) / 30.0, 0.0, 1.0)
+			spd *= lerpf(1.0, 0.84, fat_k)
+		elif not is_staff and stoop >= 0.12:
+			spd *= 0.85
 	if _dbg_anim and is_staff and st == "work" and frame_i % 20 == 0: print("DBGANIM ", e.type, " ", anim, " cur ", cur, " spd ", snappedf(spd, .01), " vw ", vw_goal, " ", vw_pts.size(), " sep ", sep_off)
-	play(anim, spd)
+	play(anim, spd, .25 if has_previous_pose else 0.)
+	if carried_chart:
+		chart_rest = move_toward(chart_rest, 1. if cur in ["Idle", "Idle_Loop"] and not seated and not want_mop else 0., gdt * 3.)
+	if carried_tray:
+		var on_break: bool = st in ["torest", "rest", "tocoffee", "coffee"]
+		var tray_ok: bool = not on_break and not seated and not lab_sit and not want_mop and lie_k < .05 and not want_mask and not show_pill and not show_tube and clip_w <= .01 and reach_w <= .01 and (cur in [anim_name("Walk"), anim_name("Idle"), anim_name("Idle_Loop"), anim_name("Idle_Talking")])
+		tray_rest = move_toward(tray_rest, 1. if tray_ok else 0., gdt * 4.5)
+	var is_sit_talk: bool = seated and _seat_w > 0.6 and cur == anim_name("Sitting_Talking")
+	talk_sit_w = move_toward(talk_sit_w, 1.0 if is_sit_talk else 0.0, gdt * 4.5)
 	frame_i += 1
 	acc += gdt * cur_speed
-	if frame_i % lod_every == 0:
+	var refresh_pose := not has_previous_pose or frame_i % lod_every == 0
+	if refresh_pose:
 		ap.advance(acc)
 		acc = 0.0
+		if not rot_saved.is_empty() or not cue.is_empty() or stoop != 0.0 or shape != Vector3.ONE or head_k != 1.0 or retch_t > 0.0:
+			DisCue.pose(self)
 		if lie_k > 0.001: _straighten_legs(lie_k)
-		elif _seat_w > 0.6 and cur == "Sitting_Idle" and reach_w < 0.01: _sit_tweak(ease01((_seat_w - 0.6) / 0.4))
-		if not cue.is_empty() or stoop != 0.0 or shape != Vector3.ONE or head_k != 1.0 or retch_t > 0.0: DisCue.pose(self)
-		if mop_node and mop_node.visible: _mop_place()
-		elif is_staff and not moving and lie_k < 0.01 and cur in [anim_name("Idle"), anim_name("Idle_Talking")]: _narrow_legs()
+		elif _seat_w > 0.6 and cur in [anim_name("Sitting_Idle"), anim_name("Sitting_Talking")] and reach_w < 0.01:
+			_sit_tweak(ease01((_seat_w - 0.6) / 0.4), sim, e, view)
+		if footing and cur in [anim_name("Sitting_Idle"), anim_name("Sitting_Talking")] and _seat_w >= .98:
+			# Consultation posture: subtle breathing, head nods, and attentive shifts.
+			var t := float(sim.S.t) + float(eid % 17)
+			var k_talk := 1.45 if cur == anim_name("Sitting_Talking") else 1.0
+			DisCue._rot(self, "spine_03", Vector3.RIGHT, .025 * sin(t * 1.67) * k_talk)
+			DisCue._rot(self, "Head", Vector3.RIGHT, .055 * sin(t * 2.05) * k_talk)
+			DisCue._rot(self, "Head", Vector3.UP, .09 * sin(t * .85) * k_talk)
+		if wait_style >= 0 and anim == "Idle" and not cue.get("active", false):
+			_wait_pose(wait_style, wait_weight)
+		if recovery_time >= 0.0: DisCue.recover(self, str(e.dis), recovery_time)
+		if (is_staff or ref_surface_mesh != null) and not moving and not seated and lie_k < 0.01 and cur in [anim_name("Idle"), anim_name("Idle_Talking")]: _narrow_legs()
+		_apply_gait_and_posture(sim, e, st, anim.begins_with("Walk") or anim.begins_with("Jog"))
+		if mop_node and mop_node.visible: _mop_place(gdt)
+		if chart_rest > .01 and reach_w <= .01:
+			# The left palm holds the chart against the side. Let the other
+			# arm hang from the shoulder, with slack at the elbow.
+			var local_to_rig := skel.global_transform.affine_inverse() * global_transform
+			_ik2("upperarm_l", "hand_l", local_to_rig * Vector3(.275,.927,.105), chart_rest * .75,
+				local_to_rig.basis * Vector3(.55,-.4,-.68))
+			_ik2("upperarm_r", "hand_r", local_to_rig * Vector3(-.256,.867,.02), chart_rest * .70,
+				local_to_rig.basis * Vector3(-.52,-.45,-.64))
+			_grip_chart(chart_rest)
+		if tray_rest > .01 and reach_w <= .01:
+			var local_to_rig2 := skel.global_transform.affine_inverse() * global_transform
+			_ik2("upperarm_l", "hand_l", local_to_rig2 * Vector3(.175, .975, .185), tray_rest * .88,
+				local_to_rig2.basis * Vector3(.18, -.55, -.65))
+			if not moving and cur in [anim_name("Idle"), anim_name("Idle_Loop")]:
+				_ik2("upperarm_r", "hand_r", local_to_rig2 * Vector3(-.215, .855, .03), tray_rest * .68,
+					local_to_rig2.basis * Vector3(-.48, -.45, -.64))
+		if st in ["stretcher_carry", "stretcher_handoff"]:
+			_reach("upperarm_l", "hand_l", to_global(Vector3(.29, .92, .27)), .92)
+			_reach("upperarm_r", "hand_r", to_global(Vector3(-.29, .92, .27)), .92)
 		if reach_w > 0.01:
 			var tw = reach_world if reach_world != Vector3.INF else (global_transform * reach_r if reach_r != Vector3.INF else Vector3.INF)
 			if tw != Vector3.INF:
 				if reach_left: _reach("upperarm_l", "hand_l", tw, reach_w)
 				else: _reach("upperarm_r", "hand_r", tw, reach_w)
+			if wash_second_hand != Vector3.INF:
+				_reach("upperarm_l", "hand_l", wash_second_hand, reach_w)
 		if clip_w > 0.01:
 			# the free hand holds a clipboard in front of the chest
 			var o = "r" if reach_left else "l"
@@ -1336,14 +1938,201 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var pole = skel.global_basis.inverse() * (Vector3(0, -1, 0) - fwd2 * 0.4 + side2 * 0.5)
 			_ik2("upperarm_" + o, "hand_" + o, skel.global_transform.affine_inverse() * cw, clip_w, pole)
 	if lie_k > 0.001: _place_lying()
+	if chair_cushion != Vector3.INF and _seat_w > .80:
+		_align_plain_chair(chair_cushion, ease01((_seat_w - .8) / .2))
+	if footing: footing.place(self, refresh_pose, gdt)
+	if carried_chart:
+		carried_chart.visible = not seated and not want_mop and not want_mask and clip_w <= .01 and reach_w <= .01 and cur in ["Walk", "Idle", "Idle_Loop"]
+	if carried_tray:
+		carried_tray.visible = tray_rest > .45
+		if carried_tray.visible:
+			carried_tray.position = to_local(hand_world("hand_l")) + Vector3(-.015, .010, .018)
+			carried_tray.rotation = Vector3(0, .14, 0)
+	if nurse_shadow:
+		nurse_shadow.visible = lie_k <= .02 and not cur.begins_with("Death")
+	if elder_cane and (seated or lab_sit or lie_k >= 0.05 or st in ["dead", "treat", "stretcher"]):
+		elder_cane.visible = false
 	# head scale (pump/inflate): applied after the animation pose
 	head_scale = lerpf(head_scale, hs_target, minf(1.0, gdt * 4.0 + 0.0001))
 	if skel and head_idx >= 0 and absf(head_scale - 1.0) > 0.005:
 		var hk2 = head_k * head_scale
 		skel.set_bone_pose_scale(head_idx, Vector3(hk2 / shape.x, hk2, hk2 / shape.z))
-	_hose(hose_to)
+	if cue.has("story_time") and frame_i % lod_every == 0: DisCue.StorySymptoms.after_pose(self)
+	if badge: badge_tick(st != "dead", cam_zoom)
+	var show_cap = bubble_only if (bubble_only and st != "dead") else (speech if st not in ["enter", "treat", "dead", "escort", "crisis"] else null)
+	_sync_break_caption(null if st == "tryst" else show_cap, cam_zoom)
+	_hose(hose_to, dis_k == "moonboots")
 
-func _hose(mach) -> void:
+func _wait_pose(style: int, weight: float) -> void:
+	var height := model.scale.y
+	if weight > .01:
+		match style:
+			0:
+				DisCue._reach_s(self, "upperarm_l", "hand_l", to_global(Vector3(.04, 1.13 * height, .24)), weight * .75)
+				DisCue._rot(self, "Head", Vector3.RIGHT, .16 * weight)
+			1:
+				DisCue._reach_s(self, "upperarm_r", "hand_r", to_global(Vector3(.077, 1.02 * height, .20)), weight * .72)
+				DisCue._reach_s(self, "upperarm_l", "hand_l", to_global(Vector3(.095, .99 * height, .24)), weight * .50)
+				DisCue._rot(self, "Head", Vector3.RIGHT, .13 * weight)
+			2:
+				DisCue._rot(self, "spine_03", Vector3.FORWARD, .09 * weight)
+				DisCue._rot(self, "Head", Vector3.FORWARD, -.07 * weight)
+			3:
+				DisCue._rot(self, "Head", Vector3.UP, .28 * weight)
+				DisCue._rot(self, "spine_03", Vector3.UP, .13 * weight)
+		if style < 2: return
+	for side in ["l", "r"]:
+		var x := .18 if side == "l" else -.18
+		DisCue._reach_s(self, "upperarm_" + side, "hand_" + side, to_global(Vector3(x, .84 * height, .11)), .23)
+
+func _sync_break_caption(line, zoom := 24.0) -> void:
+	var zv: Dictionary = StatusBubbles.zoom_visibility(zoom, false)
+	var allow_cap: bool = line != null and bool(zv.get("caption", true))
+	if not allow_cap:
+		if break_caption != null: break_caption.visible = false
+		return
+	if break_caption == null:
+		break_caption = Label3D.new()
+		break_caption.font = UIKit.font_800
+		break_caption.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		break_caption.font_size = 28
+		break_caption.outline_size = 9
+		break_caption.outline_modulate = Color("#162c29")
+		break_caption.pixel_size = .0038
+		break_caption.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		break_caption.width = 340.0
+		break_caption.line_spacing = -2.0
+		break_caption.modulate = Color("#fff2d1")
+		add_child(break_caption)
+	break_caption.visible = true
+	break_caption.text = str(line)
+	break_caption.global_position = head_world() + Vector3(0, .52, 0)
+
+var elder_cane: Node3D = null
+
+func _ensure_elder_cane() -> Node3D:
+	if elder_cane != null and is_instance_valid(elder_cane):
+		return elder_cane
+	elder_cane = Node3D.new()
+	elder_cane.name = "ElderWalkingCane"
+	var wood_mat: StandardMaterial3D = Geo.mat(Color("#6a4228"), 0.52)
+	var handle_mat: StandardMaterial3D = Geo.mat(Color("#472a17"), 0.42)
+	var brass_mat: StandardMaterial3D = Geo.mat(Color("#d4af5a"), 0.32, 0.55)
+	var tip_mat: StandardMaterial3D = Geo.mat(Color("#232326"), 0.80)
+	Geo.cyl(elder_cane, 0.013, 0.011, 0.96, wood_mat, Vector3(0.0, -0.50, 0.0), 8)
+	Geo.cyl(elder_cane, 0.0155, 0.0155, 0.032, brass_mat, Vector3(0.0, -0.055, 0.0), 8)
+	var grip: MeshInstance3D = Geo.box(elder_cane, Vector3(0.026, 0.028, 0.125), handle_mat, Vector3(0.0, 0.0, -0.035), 0.011)
+	grip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var hook: MeshInstance3D = Geo.box(elder_cane, Vector3(0.024, 0.048, 0.026), handle_mat, Vector3(0.0, -0.020, -0.088), 0.010)
+	hook.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	Geo.cyl(elder_cane, 0.016, 0.018, 0.045, tip_mat, Vector3(0.0, -0.985, 0.0), 8)
+	for mi in elder_cane.find_children("*", "MeshInstance3D", true, false):
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	elder_cane.top_level = true
+	add_child(elder_cane)
+	return elder_cane
+
+func _sync_elder_cane(sim, e: Dictionary, st: String, moving: bool) -> void:
+	var wants_cane: bool = (not is_staff) and ((stoop >= 0.12 and dis_k not in ["squareeyes", "moonboots"]) or (healed_look and str(e.get("dis", "")) == "moonboots"))
+	if not wants_cane:
+		if elder_cane != null and is_instance_valid(elder_cane):
+			elder_cane.visible = false
+		return
+	var allow_show: bool = visible and not seated and not lab_sit and lie_k < 0.05 and st not in ["dead", "treat", "stretcher", "wc2", "wc3", "wc4", "wcL", "wcF", "wcD"] and e.get("oa") == null and e.get("wash") == null and reach_w <= 0.01
+	var cane_node: Node3D = _ensure_elder_cane()
+	cane_node.visible = allow_show
+	if not allow_show or skel == null:
+		return
+	var use_left: bool = props.has("c_phone")
+	var hand_bone: String = "hand_l" if use_left else "hand_r"
+	var upper_bone: String = "upperarm_l" if use_left else "upperarm_r"
+	var side_sgn: float = -1.0 if use_left else 1.0
+	var gfwd: Vector3 = global_basis * Vector3(0.0, 0.0, 1.0)
+	var gright: Vector3 = -global_basis.x
+	var h_scale: float = model.scale.y if model != null else 1.0
+	var grip_target: Vector3 = global_position + Vector3(0.0, 0.80 * h_scale, 0.0) + gfwd * 0.24 + gright * (0.17 * side_sgn)
+	DisCue._reach_s(self, upper_bone, hand_bone, grip_target, 0.86)
+	var hi: int = skel.find_bone(hand_bone)
+	if hi < 0:
+		return
+	var hand_pos: Vector3 = skel.global_transform * skel.get_bone_global_pose(hi).origin
+	var sim_t: float = float(sim.S.t)
+	var ph: float = sim_t * 4.6 + float(eid % 19) * 0.47
+	var stride: float = sin(ph) if moving else 0.0
+	var lift: float = maxf(0.0, cos(ph)) * 0.045 if moving else 0.0
+	var tip: Vector3 = global_position + gfwd * (0.28 + stride * 0.16) + gright * (0.20 * side_sgn)
+	tip.y = 0.018 + lift
+	var vec: Vector3 = hand_pos - tip
+	var cane_len: float = clampf(vec.length(), 0.62, 1.16)
+	var y_ax: Vector3 = vec.normalized()
+	var x_ax: Vector3 = y_ax.cross(gfwd)
+	if x_ax.length_squared() < 0.0004:
+		x_ax = y_ax.cross(gright)
+	x_ax = x_ax.normalized()
+	var z_ax: Vector3 = x_ax.cross(y_ax).normalized()
+	cane_node.global_transform = Transform3D(Basis(x_ax, y_ax * cane_len, z_ax), hand_pos)
+
+func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> void:
+	if skel == null or st == "dead":
+		return
+	_sync_elder_cane(sim, e, st, moving)
+	if seated or lab_sit or lie_k >= 0.05:
+		return
+	var sim_t: float = float(sim.S.t)
+	var fwd: Vector3 = (skel.global_basis.inverse() * global_basis * Vector3(0.0, 0.0, 1.0)).normalized()
+	var side: Vector3 = Vector3.UP.cross(fwd).normalized()
+	var gfwd: Vector3 = global_basis * Vector3(0.0, 0.0, 1.0)
+	var gright: Vector3 = -global_basis.x
+	var h_scale: float = model.scale.y if model != null else 1.0
+
+	if is_staff:
+		var fat_val: float = float(e.get("fat", 0.0))
+		if fat_val >= 68.0:
+			var tired_w: float = clampf((fat_val - 68.0) / 30.0, 0.0, 1.0)
+			DisCue._rot(self, "spine_01", side, 0.06 * tired_w)
+			DisCue._rot(self, "spine_02", side, 0.13 * tired_w)
+			DisCue._rot(self, "neck_01", side, 0.11 * tired_w)
+			DisCue._rot(self, "Head", side, 0.08 * tired_w)
+			if moving:
+				DisCue._rot(self, "spine_03", fwd, 0.045 * tired_w * sin(sim_t * 3.1 + float(eid)))
+		elif TraitBehaviors.has_coffee_boost(sim, e) or float(e.get("inspired_until", 0.0)) > sim_t:
+			DisCue._rot(self, "spine_02", side, -0.035)
+			DisCue._rot(self, "spine_03", side, -0.045)
+			DisCue._rot(self, "Head", side, -0.025)
+		if float(e.get("_prima_until", 0.0)) > sim_t and not moving and reach_w <= 0.01:
+			DisCue._rot(self, "spine_03", side, -0.075)
+			DisCue._rot(self, "Head", side, -0.065)
+			DisCue._rot(self, "Head", Vector3.UP, 0.14 * sin(sim_t * 2.4 + float(eid)))
+		return
+
+	if not healed_look:
+		if moving and dis_k in ["rubberjoint", "puffytoes"]:
+			var limp_ph: float = sim_t * 5.6 + float(eid % 13) * 0.5
+			var dip: float = maxf(0.0, sin(limp_ph))
+			DisCue._rot(self, "spine_01", side, 0.09 * dip)
+			DisCue._rot(self, "spine_02", fwd, 0.12 * dip)
+			DisCue._rot(self, "Head", fwd, -0.06 * dip)
+		if (dis_k in ["diarrhea", "turbogurgle"] or Sim.Enteric.sick(e)) and reach_w <= 0.01 and not bool(cue.get("active", false)):
+			DisCue._rot(self, "spine_02", side, 0.11)
+			var belly_pt: Vector3 = global_position + Vector3(0.0, 0.96 * h_scale, 0.0) + gfwd * 0.21 - gright * 0.04
+			DisCue._reach_s(self, "upperarm_l", "hand_l", belly_pt, 0.72)
+
+	if float(e.get("_warm_hands_until", 0.0)) > sim_t and not moving and reach_w <= 0.01 and not bool(cue.get("active", false)):
+		var rub: float = 0.024 * sin(sim_t * 6.5 + float(eid))
+		var warm_base: Vector3 = global_position + Vector3(0.0, 1.02 * h_scale, 0.0) + gfwd * 0.30
+		DisCue._rot(self, "spine_02", side, 0.07)
+		DisCue._reach_s(self, "upperarm_l", "hand_l", warm_base - gright * 0.08 + Vector3(0.0, rub, 0.0), 0.78)
+		if elder_cane == null or not elder_cane.visible:
+			DisCue._reach_s(self, "upperarm_r", "hand_r", warm_base + gright * 0.08 - Vector3(0.0, rub, 0.0), 0.78)
+	elif bool(e.get("_cold_now", false)) and not healed_look and reach_w <= 0.01 and not bool(cue.get("active", false)):
+		var shiv: float = sin(sim_t * 26.0 + float(eid))
+		DisCue._rot(self, "spine_02", side, 0.08)
+		DisCue._rot(self, "spine_03", fwd, 0.032 * shiv)
+		if not moving:
+			var chest_pt: Vector3 = global_position + Vector3(0.0, 1.12 * h_scale, 0.0) + gfwd * 0.19
+			DisCue._reach_s(self, "upperarm_l", "hand_l", chest_pt - gright * 0.07, 0.65)
+
+func _hose(mach, to_boot := false) -> void:
 	if mach == null:
 		if hose: hose.visible = false
 		return
@@ -1356,6 +2145,7 @@ func _hose(mach) -> void:
 	hose.visible = true
 	var A = mach.piv.global_transform * Vector3(0, 1.15, .4)
 	var B = head_world() + Vector3(0, 0.2 * head_scale * head_k, 0)
+	if to_boot: B = hand_world("foot_l") + global_basis * Vector3(-.03, .046, .11)
 	var M = A.lerp(B, .5); M.y = maxf(A.y, B.y) + .08
 	var im: ImmediateMesh = hose.mesh
 	im.clear_surfaces()
@@ -1381,6 +2171,48 @@ var reach_world = Vector3.INF
 var reach_w = 0.0
 var reach_left = false
 var tube: Node3D
+var wrench_prop: Node3D = null
+var scalpel_prop: Node3D = null
+var surg_drape_node: Node3D = null
+
+func _wrench() -> Node3D:
+	if wrench_prop == null:
+		wrench_prop = Node3D.new()
+		var metal := Geo.mat(Color("#b6c0c8"), 0.25, 0.85)
+		var grip := Geo.mat(Color("#c94b3b"), 0.55)
+		Geo.box(wrench_prop, Vector3(0.030, 0.22, 0.018), grip, Vector3(0.0, 0.05, 0.0), 0.005)
+		Geo.box(wrench_prop, Vector3(0.026, 0.14, 0.015), metal, Vector3(0.0, 0.21, 0.0), 0.004)
+		Geo.box(wrench_prop, Vector3(0.088, 0.055, 0.022), metal, Vector3(0.0, 0.28, 0.0), 0.006)
+		attach_prop("wrench", wrench_prop, "hand_r", Vector3(0.0, 0.06, 0.03), Vector3(0.55, 0.0, 0.0))
+		wrench_prop.visible = false
+	return wrench_prop
+
+func _scalpel() -> Node3D:
+	if scalpel_prop == null:
+		scalpel_prop = Node3D.new()
+		var handle_m := Geo.mat(Color("#9aa8b4"), 0.25, 0.85)
+		var blade_m := Geo.mat(Color("#eef6fb"), 0.12, 0.95)
+		Geo.box(scalpel_prop, Vector3(0.014, 0.12, 0.012), handle_m, Vector3(0.0, 0.04, 0.0), 0.003)
+		Geo.box(scalpel_prop, Vector3(0.006, 0.055, 0.016), blade_m, Vector3(0.0, 0.125, 0.0), 0.001)
+		attach_prop("scalpel", scalpel_prop, "hand_r", Vector3(0.0, 0.06, 0.025), Vector3(0.42, 0.0, 0.0))
+		scalpel_prop.visible = false
+	return scalpel_prop
+
+func _surg_drape() -> Node3D:
+	if surg_drape_node == null:
+		surg_drape_node = Node3D.new()
+		var sheet := Geo.mat(Color("#4ca088"), 0.78)
+		var trim := Geo.mat(Color("#dceee7"), 0.74)
+		var patch := Geo.mat(Color("#2e7360"), 0.80)
+		var m_s := Geo.box(surg_drape_node, Vector3(0.54, 0.085, 0.86), sheet, Vector3.ZERO, 0.025)
+		m_s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var m_t := Geo.box(surg_drape_node, Vector3(0.56, 0.022, 0.075), trim, Vector3(0.0, 0.045, 0.40), 0.008)
+		m_t.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var m_p := Geo.box(surg_drape_node, Vector3(0.22, 0.014, 0.26), patch, Vector3(0.0, 0.048, -0.05), 0.006)
+		m_p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(surg_drape_node)
+		surg_drape_node.visible = false
+	return surg_drape_node
 func _tube() -> Node3D:
 	if tube == null:
 		tube = Node3D.new()
@@ -1412,6 +2244,22 @@ func _ik2(upper: String, hand: String, T: Vector3, w: float, pole: Vector3) -> v
 	var li = skel.find_bone(upper.replace("upperarm", "lowerarm"))
 	var hi = skel.find_bone(hand)
 	if ui < 0 or li < 0 or hi < 0: return
+	_solve_chain(ui, li, hi, T, w, pole)
+
+func _grip_chart(weight: float) -> void:
+	var hand := skel.find_bone("hand_l")
+	if hand < 0: return
+	var target := skel.get_bone_global_pose(hand) * _chart_grip
+	for pair in _chart_fingers:
+		var joint := skel.get_bone_global_pose(pair.x).origin
+		var direction := skel.get_bone_global_pose(pair.y).origin - joint
+		var inward := target - joint
+		if direction.length_squared() < .000001 or inward.length_squared() < .000001: continue
+		var rotation_to_board := Quaternion(direction.normalized(), inward.normalized())
+		var angle := minf(.42 * weight, rotation_to_board.get_angle())
+		if angle > .002: DisCue._rot(self, skel.get_bone_name(pair.x), rotation_to_board.get_axis(), angle)
+
+func _solve_chain(ui: int, li: int, hi: int, T: Vector3, w: float, pole: Vector3) -> void:
 	var S: Vector3 = skel.get_bone_global_pose(ui).origin
 	var E: Vector3 = skel.get_bone_global_pose(li).origin
 	var W: Vector3 = skel.get_bone_global_pose(hi).origin
@@ -1430,8 +2278,8 @@ func _ik2(upper: String, hand: String, T: Vector3, w: float, pole: Vector3) -> v
 	# the forearm bone now starts at the (moved) elbow: aim at the target
 	_aim(li, hi, Tt, w)
 
-# seated, relaxed: hands rest on the thighs, knees closer together (Sitting_Idle hovers the hands and splays the legs)
-func _sit_tweak(w: float) -> void:
+# seated posture: knees closer together; staff at desks rest hands/gestures visibly above the desktop (never buried in coat/desk)
+func _sit_tweak(w: float, sim = null, e = null, view = null) -> void:
 	if skel == null: return
 	var ti_l = skel.find_bone("thigh_l"); var ti_r = skel.find_bone("thigh_r")
 	var ca_l = skel.find_bone("calf_l"); var ca_r = skel.find_bone("calf_r")
@@ -1451,12 +2299,49 @@ func _sit_tweak(w: float) -> void:
 		_aim(pair[0], pair[1], K - dk * w, 1.0)
 		var K2: Vector3 = skel.get_bone_global_pose(pair[1]).origin
 		_aim(pair[1], pair[2], F + (K2 - K), 1.0)
-	# hands on the thighs
-	var up = Vector3.UP
+	var at_desk := false
+	if is_staff and sim != null and e != null:
+		var r_sit = sim.room_by_id(e.get("room"))
+		if r_sit and r_sit.type == "intake_doctor": r_sit = sim.room_by_id(r_sit.par)
+		if r_sit != null and r_sit.type in ["gp", "paygp", "chief"]:
+			at_desk = true
+		elif view != null:
+			var fwd_chk: Vector3 = global_basis * Vector3(0, 0, 0.8)
+			var it_front = view.item_at_tile(floori(global_position.x + fwd_chk.x), floori(global_position.z + fwd_chk.z))
+			if it_front != null and ("desk" in str(it_front.k) or "counter" in str(it_front.k)):
+				at_desk = true
+	var t_sit: float = (float(sim.S.t) if sim != null else 0.0) + float(eid % 17)
+	if at_desk:
+		var fwd_sk: Vector3 = (skel.global_basis.inverse() * global_basis * Vector3(0, 0, 1)).normalized()
+		var side_sk: Vector3 = Vector3.UP.cross(fwd_sk).normalized()
+		DisCue._rot(self, "spine_01", side_sk, 0.08 * w)
+		DisCue._rot(self, "spine_02", side_sk, 0.15 * w)
+		DisCue._rot(self, "spine_03", side_sk, 0.10 * w)
+		var local_to_rig := skel.global_transform.affine_inverse() * global_transform
+		var idle_l := Vector3(0.180, 0.805, 0.365 + 0.010 * sin(t_sit * 1.3))
+		var idle_r := Vector3(-0.160 + 0.016 * sin(t_sit * 2.5), 0.808 + 0.007 * absf(sin(t_sit * 3.9)), 0.375 + 0.014 * cos(t_sit * 2.1))
+		var talk_l := Vector3(0.190 + 0.026 * sin(t_sit * 2.6), 0.848 + 0.025 * sin(t_sit * 3.9 + 1.1), 0.355 + 0.022 * cos(t_sit * 2.3))
+		var talk_r := Vector3(-0.145 + 0.042 * sin(t_sit * 3.4), 0.888 + 0.038 * sin(t_sit * 5.1), 0.375 + 0.028 * cos(t_sit * 3.8))
+		var tl: Vector3 = idle_l.lerp(talk_l, talk_sit_w)
+		var tr: Vector3 = idle_r.lerp(talk_r, talk_sit_w)
+		_ik2("upperarm_l", "hand_l", local_to_rig * tl, w, local_to_rig.basis * Vector3(0.46, -0.28, -0.52))
+		_ik2("upperarm_r", "hand_r", local_to_rig * tr, w, local_to_rig.basis * Vector3(-0.46, -0.28, -0.52))
+		return
+	if kind == "doctor":
+		# White lab coat covers the lap up to y ~ 0.77m: rest/gesture hands cleanly above the coat skirt
+		var local_to_rig_doc := skel.global_transform.affine_inverse() * global_transform
+		var lap_l := Vector3(0.165, 0.792, 0.145).lerp(Vector3(0.185 + 0.02 * sin(t_sit * 2.5), 0.835 + 0.02 * sin(t_sit * 3.8), 0.205), talk_sit_w)
+		var lap_r := Vector3(-0.165, 0.792, 0.145).lerp(Vector3(-0.155 + 0.032 * sin(t_sit * 3.3), 0.865 + 0.03 * sin(t_sit * 4.9), 0.225), talk_sit_w)
+		_ik2("upperarm_l", "hand_l", local_to_rig_doc * lap_l, w * 0.94, local_to_rig_doc.basis * Vector3(0.44, -0.35, -0.55))
+		_ik2("upperarm_r", "hand_r", local_to_rig_doc * lap_r, w * 0.94, local_to_rig_doc.basis * Vector3(-0.44, -0.35, -0.55))
+		return
+	if cur != anim_name("Sitting_Idle"):
+		return
+	# hands on the thighs for non-coat characters during quiet sitting
 	var back_x = skel.global_transform.basis.inverse() * (global_transform.basis * Vector3(0, 0, -1))
-	for side in [[ "upperarm_l", "hand_l", ca_l, 1.0], ["upperarm_r", "hand_r", ca_r, -1.0]]:
+	for side in [["upperarm_l", "hand_l", ca_l, 1.0], ["upperarm_r", "hand_r", ca_r, -1.0]]:
 		var Kn: Vector3 = skel.get_bone_global_pose(side[2]).origin
-		var Hp: Vector3 = skel.get_bone_global_pose(side[2] if false else (ti_l if side[3] > 0 else ti_r)).origin
+		var Hp: Vector3 = skel.get_bone_global_pose(ti_l if side[3] > 0 else ti_r).origin
 		var tgt = Hp.lerp(Kn, 0.62) + (skel.global_transform.basis.inverse() * Vector3(0, 0.1, 0))
 		_ik2(side[0], side[1], tgt, w, lat * side[3] + back_x * 0.6 + (skel.global_transform.basis.inverse() * Vector3(0, -0.4, 0)))
 
@@ -1483,30 +2368,53 @@ static func rot_global(sk: Skeleton3D, bi: int, q: Quaternion) -> void:
 
 func _patient_in_room(sim, s: Dictionary) -> bool:
 	var r = sim.room_by_id(s.get("room"))
-	return r != null and r.busy != null
+	if r and (r.type == "intake_doctor" or Sim.Theatre.POSTS.has(r.type)): r = sim.room_by_id(r.par)
+	if not r or r.busy == null: return false
+	var patient = sim.pat_by_id(r.busy)
+	return patient != null and patient.state == "treat" and patient.room == r.id
 
 
-# 1.0.0: toilet thoughts (sim p.thought) as a small bubble beside the head: 🚽 needs it / rushing,
-# 😖 diarrhea and no clean toilet, 🤢 every toilet is dirty
-const THOUGHT_ICON := {"🚽": "th_wc", "😖": "th_urgent", "🤢": "th_dirty"}
+func _sitting_clip(sim, actor: Dictionary, view) -> String:
+	var fallback := "Sitting_Idle"
+	if actor.state != ("work" if is_staff else "treat"): return fallback
+	var room = sim.room_by_id(actor.room)
+	if room == null or room.type not in ["gp", "paygp"]:
+		return "Sitting_Talking" if not is_staff or _patient_in_room(sim, actor) else fallback
+	var patient = sim.pat_by_id(room.busy)
+	if patient == null or patient.state != "treat" or patient.room != room.id: return fallback
+	var partner_id = patient.id if is_staff else room.staff
+	var partner: CharPuppet = view.puppets.get(partner_id) if view != null else null
+	if partner == null or partner._seat_w < .95: return fallback
+	# Give each speaker time to settle and let the other person listen between turns.
+	var progress := procQ(patient)
+	var speaks := (progress > .45 and progress < .81) if is_staff else (progress > .11 and progress < .40)
+	return "Sitting_Talking" if speaks else fallback
+
+
+# 1.0.0 + 2.1.0 P3.3: crisp procedural status bubbles for patients & staff with zoom LOD decluttering
 var th_bubble: Sprite3D = null
 var th_key := ""
-func _sync_thought(e) -> void:
-	if is_staff: return
-	var k = str(e.get("thought")) if e.get("thought") != null else ""
-	if not THOUGHT_ICON.has(k) or not (e.get("state") in ["queue", "wc1", "seek", "enter"]): k = ""
-	if k == th_key: return
-	th_key = k
+func _sync_thought(sim, e, zoom := 24.0) -> void:
+	var info: Dictionary = StatusBubbles.resolve(sim, e, is_staff)
+	var k: String = str(info.get("key", ""))
+	var urgent: bool = bool(info.get("urgent", false))
+	var zv: Dictionary = StatusBubbles.zoom_visibility(zoom, urgent)
+	if not bool(zv.get("status", true)):
+		k = ""
 	if k == "":
+		th_key = ""
 		if th_bubble: th_bubble.visible = false
 		return
 	if th_bubble == null:
 		th_bubble = Sprite3D.new()
-		th_bubble.pixel_size = 0.0042
+		th_bubble.pixel_size = 0.0052
 		th_bubble.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		th_bubble.shaded = false; th_bubble.double_sided = true; th_bubble.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
-		th_bubble.position = Vector3(0.38, 2.15, 0)
-		th_bubble.render_priority = 1
+		th_bubble.position = Vector3(0.46, 2.08, 0)
+		th_bubble.render_priority = 2
 		add_child(th_bubble)
-	th_bubble.texture = load("res://assets/icons/%s.png" % THOUGHT_ICON[k])
-	th_bubble.visible = true
+	if k != th_key:
+		th_key = k
+		th_bubble.texture = StatusBubbles.icon(k)
+	th_bubble.pixel_size = clampf(0.0046 + maxf(0.0, zoom - 20.0) * 0.00018, 0.0046, 0.0072)
+	th_bubble.visible = th_bubble.texture != null

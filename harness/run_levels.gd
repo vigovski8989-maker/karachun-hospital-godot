@@ -1,6 +1,8 @@
 # Headless verification harness: godot --headless -s res://harness/run_levels.gd -- --lv=0 --days=400 --seed=1
 extends SceneTree
 
+const SaveStore = preload("res://scripts/save_store.gd")
+
 func _init() -> void:
 	var args = {}
 	for a in OS.get_cmdline_user_args():
@@ -15,17 +17,24 @@ func _init() -> void:
 	var maxd = int(args.get("days", "500"))
 	var seed = int(args.get("seed", "1"))
 	var spd = float(args.get("speed", "4"))
+	var smoke := OS.get_cmdline_user_args().has("--smoke")
 	var results = []
-	var all_ok = true
+	var saves_ok = true
+	var all_won = true
+	var all_reached = true
 	for lv in lvs:
 		var r = run_level(lv, maxd, seed, spd, args.has("saveday"), int(args.get("saveday", "60")))
 		results.append(r)
 		print("RESULT ", JSON.stringify(r))
-		if not r.won: all_ok = false
+		if not r.won: all_won = false
+		if r.lost or (not r.won and r.day < maxd): all_reached = false
+		if args.has("saveday") and (r.save == null or not r.save.ok): saves_ok = false
 	var f = FileAccess.open("user://harness_results.json", FileAccess.WRITE)
 	if f: f.store_string(JSON.stringify(results, " "))
-	print("ALL_WON " if all_ok else "NOT_ALL_WON ", lvs)
-	quit(0 if all_ok else 1)
+	if smoke: print("SMOKE_OK " if all_reached else "SMOKE_FAILED ", lvs)
+	else: print("ALL_WON " if all_won else "NOT_ALL_WON ", lvs)
+	if not saves_ok: print("SAVE_CHECK_FAILED: at least one level failed or did not reach the save checkpoint")
+	quit(0 if saves_ok and (all_reached if smoke else all_won) else 1)
 
 var repd = {}
 func run_level(lv: int, maxd: int, seed: int, spd: float, do_save: bool, saveday: int) -> Dictionary:
@@ -34,7 +43,9 @@ func run_level(lv: int, maxd: int, seed: int, spd: float, do_save: bool, saveday
 	seed(seed * 31 + lv)
 	sim.load_data()
 	sim.newGame(lv)
+	if OS.get_cmdline_user_args().has("--missions"): LevelMissions.enable(sim)
 	var ap = AutoPlayer.new(sim)
+	ap.compact = OS.get_cmdline_user_args().has("--compact")
 	var t0 = Time.get_ticks_msec()
 	var frame = 0
 	var stuck_max = 0.0
@@ -90,12 +101,18 @@ func save_roundtrip(sim: Sim) -> Dictionary:
 	var j = sim.save_json()
 	var s2 = Sim.new()
 	s2.load_data()
-	var parsed = JSON.parse_string(j)
-	s2.load_state(parsed.S)
+	var state := SaveStore.decode(j, sim.D)
+	if state.is_empty(): return {"ok": false, "reason": "cannot decode the saved level"}
+	s2.load_state(state)
 	var after = {"lv": s2.S.lv, "day": s2.S.day, "money": s2.S.money, "cured": s2.S.cured, "rooms": s2.S.rooms.size(), "staff": s2.S.staff.size(), "pats": s2.S.pats.size()}
 	var ok = true
 	for k in before:
 		if float(before[k]) != float(after[k]): ok = false
+	for p in sim.S.pats:
+		if p.state != "treat": continue
+		var restored = s2.pat_by_id(p.id)
+		if restored == null or restored.state != "treat" or restored.room != p.room or not is_equal_approx(restored.t, p.t):
+			ok = false
 	# continue the run on the reloaded state to prove it is playable
 	sim.S = s2.S
 	sim.invBlk()

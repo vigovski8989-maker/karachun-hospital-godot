@@ -1,8 +1,8 @@
 shader_type spatial;
 // Procedural large-format stone tiles with grout, per-tile tone variation and fine speckle.
-uniform vec3 col_a : source_color = vec3(0.86, 0.83, 0.77);
-uniform vec3 col_b : source_color = vec3(0.80, 0.77, 0.71);
-uniform vec3 grout : source_color = vec3(0.62, 0.60, 0.56);
+uniform vec3 col_a : source_color = vec3(0.82, 0.76, 0.66);
+uniform vec3 col_b : source_color = vec3(0.76, 0.70, 0.60);
+uniform vec3 grout : source_color = vec3(0.58, 0.52, 0.44);
 uniform float tile = 0.6;
 uniform float gw = 0.012;
 varying vec3 wp;
