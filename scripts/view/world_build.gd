@@ -259,9 +259,11 @@ func _finish_layer() -> void:
 	up.fill(Vector3.UP)
 	_add_mesh(root, contact_v, up, contact_c, contact_uv, InteriorArt.contact_finish(), false)
 	if live.get_child_count() > 0: _merge()
+	_build_shadow_proxies()
 	live.queue_free()
-	wall_v.clear(); wall_n.clear(); wall_c.clear(); wall_uv.clear()
-	rwall_v.clear(); rwall_n.clear(); rwall_c.clear(); rwall_uv.clear()
+	# fresh arrays, not clear(): packed arrays are shared by reference and a proxy job may still be reading these
+	wall_v = PackedVector3Array(); wall_n = PackedVector3Array(); wall_c.clear(); wall_uv.clear()
+	rwall_v = PackedVector3Array(); rwall_n = PackedVector3Array(); rwall_c.clear(); rwall_uv.clear()
 	contact_v.clear(); contact_c.clear(); contact_uv.clear()
 	_floor_rooms = {}
 
@@ -396,12 +398,13 @@ func _circulation_route() -> Array[Vector2i]:
 			q.append(idx)
 	return []
 
-func _add_mesh(parent: Node3D, V, N, C, UV, m: Material, shadow := true) -> MeshInstance3D:
+func _add_mesh(parent: Node3D, V, N, C, UV, m: Material, shadow := true, UV2 = null) -> MeshInstance3D:
 	if V.size() == 0: return null
 	var a = []; a.resize(Mesh.ARRAY_MAX)
 	a[Mesh.ARRAY_VERTEX] = V; a[Mesh.ARRAY_NORMAL] = N
 	if C != null and C.size(): a[Mesh.ARRAY_COLOR] = C
 	if UV != null and UV.size(): a[Mesh.ARRAY_TEX_UV] = UV
+	if UV2 != null and UV2.size() == V.size(): a[Mesh.ARRAY_TEX_UV2] = UV2
 	var am = ArrayMesh.new(); am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
 	var mi = MeshInstance3D.new(); mi.mesh = am; mi.material_override = m
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -448,8 +451,12 @@ static func _wall_diorama_mat(key: String, use_tex: bool) -> ShaderMaterial:
 	return sm
 
 func _flush_walls() -> void:
-	_add_mesh(root, wall_v, wall_n, wall_c, wall_uv, _wall_diorama_mat("wall_dio", true))
-	_add_mesh(root, rwall_v, rwall_n, rwall_c, rwall_uv, _wall_diorama_mat("rwall_dio", false))
+	# walls cast through the layer's shadow proxy (wall_diorama is opaque, back-culled, no vertex displacement)
+	for w in [_add_mesh(root, wall_v, wall_n, wall_c, wall_uv, _wall_diorama_mat("wall_dio", true)),
+			_add_mesh(root, rwall_v, rwall_n, rwall_c, rwall_uv, _wall_diorama_mat("rwall_dio", false))]:
+		if w != null: w.set_meta("interim_cast", true)
+	_shadow_add("walls", wall_v, wall_n, false)
+	_shadow_add("walls", rwall_v, rwall_n, false)
 
 func _contact(center: Vector2, extent: Vector2, strength: float) -> void:
 	var p := center - extent * 0.5
@@ -1202,7 +1209,64 @@ func _isolation_decor(room: Dictionary) -> void:
 func _plain(m: Material) -> bool:
 	if not m is StandardMaterial3D: return false
 	var s: StandardMaterial3D = m
-	return s.albedo_texture == null and s.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED and not s.emission_enabled and s.cull_mode == BaseMaterial3D.CULL_BACK and s.shading_mode == BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	return s.albedo_texture == null and s.transparency == BaseMaterial3D.TRANSPARENCY_DISABLED and not s.emission_enabled \
+		and s.cull_mode in [BaseMaterial3D.CULL_BACK, BaseMaterial3D.CULL_DISABLED] and s.shading_mode == BaseMaterial3D.SHADING_MODE_PER_PIXEL
+
+# Plain surfaces used to merge per (roughness, metallic) pair, one StandardMaterial3D each: ~20 draws per room.
+# vertex_pbr.gdshader reads both from UV2, so all of a room's plain surfaces share one material per cull mode.
+static var _pbr_mats := {}
+static func pbr_mat(double_sided: bool) -> ShaderMaterial:
+	if not _pbr_mats.has(double_sided):
+		var base: Shader = preload("res://shaders/vertex_pbr.gdshader")
+		var sh := base
+		if double_sided:
+			sh = Shader.new()
+			sh.code = base.code.replace("cull_back", "cull_disabled")
+		var m := ShaderMaterial.new()
+		m.shader = sh
+		_pbr_mats[double_sided] = m
+	return _pbr_mats[double_sided]
+
+# Shadow casting of merged static surfaces: 0 = casts nothing (alpha blend, no depth), 1 = plain opaque
+# geometry, drawn into the shadow map by one SHADOWS_ONLY proxy per layer chunk, 2 = shape depends on the
+# material (alpha scissor, vertex displacement, front culling): keeps casting from its own visual mesh.
+static var _shadow_kinds := {}
+static var _vertex_write := RegEx.create_from_string("\\bVERTEX\\s*[-+*/]?=(?!=)")
+static func shadow_kind(m: Material) -> int:
+	if m is BaseMaterial3D:
+		var b: BaseMaterial3D = m
+		if b.no_depth_test or b.depth_draw_mode == BaseMaterial3D.DEPTH_DRAW_DISABLED: return 0
+		match b.transparency:
+			BaseMaterial3D.TRANSPARENCY_ALPHA: return 0
+			BaseMaterial3D.TRANSPARENCY_DISABLED: pass
+			_: return 2
+		if b.cull_mode == BaseMaterial3D.CULL_FRONT or b.billboard_mode != BaseMaterial3D.BILLBOARD_DISABLED or b.grow \
+			or b.heightmap_enabled or b.use_point_size: return 2
+		return 1
+	if m is ShaderMaterial and (m as ShaderMaterial).shader != null:
+		var sh: Shader = (m as ShaderMaterial).shader
+		var sid := sh.get_instance_id()
+		if _shadow_kinds.has(sid): return _shadow_kinds[sid]
+		var code := sh.code
+		var k := 1
+		if "ALPHA_SCISSOR" in code or "depth_prepass_alpha" in code or "cull_front" in code or _vertex_write.search(code) != null \
+			or "skip_vertex_transform" in code or "world_vertex_coords" in code: k = 2
+		elif "ALPHA" in code or "depth_draw_never" in code or "depth_test_disabled" in code: k = 0
+		_shadow_kinds[sid] = k
+		return k
+	return 2
+
+static func _double_sided(m: Material) -> bool:
+	if m is BaseMaterial3D: return (m as BaseMaterial3D).cull_mode == BaseMaterial3D.CULL_DISABLED
+	if m is ShaderMaterial and (m as ShaderMaterial).shader != null: return "cull_disabled" in (m as ShaderMaterial).shader.code
+	return false
+
+static var _proxy_mat: StandardMaterial3D
+static func _shadow_proxy_mat() -> StandardMaterial3D:
+	if _proxy_mat == null:
+		_proxy_mat = StandardMaterial3D.new()
+		_proxy_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	return _proxy_mat
 
 static var _src_cache := {}
 
@@ -1289,24 +1353,38 @@ func _merge() -> void:
 			var plain = _plain(m)
 			var gm: Material = m
 			var col = Color.WHITE
+			var rm := Vector2.ZERO
 			if plain:
 				var s: StandardMaterial3D = m
 				col = s.albedo_color
-				gm = vc_mat("p_%.2f_%.1f" % [snappedf(s.roughness, .05), snappedf(s.metallic, .1)], snappedf(s.roughness, .05), snappedf(s.metallic, .1))
-			var shadow: bool = mi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			var key = str(gm.get_instance_id(), "|", chunk, "|", shadow)
-			if not groups.has(key): groups[key] = {"v": PackedVector3Array(), "n": PackedVector3Array(), "uv": PackedVector2Array(), "c": PackedColorArray(), "m": gm, "shadow": shadow}
+				rm = Vector2(snappedf(s.roughness, .05), snappedf(s.metallic, .1))
+				gm = pbr_mat(s.cull_mode == BaseMaterial3D.CULL_DISABLED)
+			var casts: int = shadow_kind(m) if mi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON else (2 if mi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF else 0)
+			var shadow: bool = casts == 2
+			var key = str(gm.get_instance_id(), "|", chunk, "|", casts)   # casts 0 and 1 apart: 1 casts until its proxy lands
+			if not groups.has(key): groups[key] = {"v": PackedVector3Array(), "n": PackedVector3Array(), "uv": PackedVector2Array(), "c": PackedColorArray(), "m": gm, "shadow": shadow, "interim": false, "uv2": PackedVector2Array() if plain else null}
 			var G = groups[key]
 			var e := _src_arrays(mi.mesh, si)
 			if flip: e = _flipped(e)
 			if e.v.size() == 0: continue
-			G.v.append_array(xf * e.v)
-			G.n.append_array(nxf * e.n)
+			var wv: PackedVector3Array = xf * e.v
+			var wn: PackedVector3Array = nxf * e.n
+			G.v.append_array(wv)
+			G.n.append_array(wn)
 			G.uv.append_array(e.uv)
+			if casts == 1:
+				_shadow_add(chunk, wv, wn, _double_sided(m))
+				G.interim = true
 			G.c.append_array(_colors(e, col))
+			if G.uv2 != null:
+				var fill := PackedVector2Array()
+				fill.resize(e.v.size())
+				fill.fill(rm)
+				G.uv2.append_array(fill)
 	for k in groups:
 		var G = groups[k]
-		_add_mesh(root, G.v, G.n, G.c, G.uv, G.m, G.shadow)
+		var vis := _add_mesh(root, G.v, G.n, G.c, G.uv, G.m, G.shadow or G.interim, G.uv2)
+		if vis != null and G.interim and not G.shadow: vis.set_meta("interim_cast", true)   # until the proxy lands
 	# re-parent kept dynamic parts to dyn with their world transform
 	for mi in keep:
 		var xf = mi.global_transform if mi.is_inside_tree() else _gx(mi)
@@ -1314,6 +1392,114 @@ func _merge() -> void:
 		dyn.add_child(mi)
 		mi.global_transform = xf
 		mi.set_meta("base_xf", xf)
+
+# Static shadow casters of this layer: key (12 m chunk, or "walls") -> [[v, n, double_sided], ...] in world space.
+# _build_shadow_proxies turns them into SHADOWS_ONLY meshes under root, so RoomStage scaling moves the shadow too.
+# Only references are kept here (the arrays are not changed afterwards); the worker concatenates them.
+var _shadow_v := {}
+
+func _shadow_add(key: String, v: PackedVector3Array, n: PackedVector3Array, double_sided: bool) -> void:
+	if v.is_empty(): return
+	if not _shadow_v.has(key): _shadow_v[key] = []
+	_shadow_v[key].append([v, n, double_sided])
+
+func _build_shadow_proxies() -> void:
+	var keys := _shadow_v.keys()
+	if keys.size() > 1 and keys.size() <= 4:   # a room or an item: one shadow draw for the whole layer
+		var all := []
+		for k in keys: all.append_array(_shadow_v[k])
+		_shadow_v = {"layer": all}
+	# Building a proxy mesh costs ~0.1 ms per 1 000 vertices (≈0.4 s for a whole level), so it runs off the main
+	# thread: the jobs are queued and started together after the build (poll_shadow_proxies), on one worker, so
+	# the build itself does not share the CPU with them. Until a layer's proxies land, its visual meshes cast as before.
+	if _shadow_v.is_empty(): return
+	var root_id := root.get_instance_id()
+	_proxy_pending[root_id] = int(_proxy_pending.get(root_id, 0)) + _shadow_v.size()
+	for k in _shadow_v:
+		var smi := MeshInstance3D.new()
+		smi.name = "ShadowProxy"
+		smi.material_override = _shadow_proxy_mat()
+		smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+		root.add_child(smi)
+		var job := {"parts": _shadow_v[k], "mesh": null, "smi": smi.get_instance_id(), "root": root_id}
+		if _proxy_threads(): _proxy_queue.append(job)
+		else:
+			_proxy_task(job)
+			_proxy_land(job)
+	_shadow_v = {}
+
+static var _proxy_queue: Array = []     # jobs of the current build, not started yet
+static var _proxy_batches: Array = []   # [{task, jobs}] running on the WorkerThreadPool
+static var _proxy_pending := {}         # layer root instance id -> proxies still to land
+static var _threads := -1
+
+# Meshes are created on a worker thread, as threaded resource loading does: checked on Windows with Vulkan (Mobile)
+# and OpenGL 3 (Compatibility, the Android fallback). The headless dummy renderer's mesh storage is not thread-safe
+# (RID errors under load), and it casts no shadows anyway, so there the proxies are built at once.
+static func _proxy_threads() -> bool:
+	if _threads < 0: _threads = 0 if DisplayServer.get_name() == "headless" else 1   # --headless runs the dummy renderer
+	return _threads == 1
+
+static func _proxy_batch(jobs: Array) -> void:
+	for job in jobs: _proxy_task(job)
+
+# worker thread: only builds the resource (allowed off the main thread, like threaded resource loading)
+static func _proxy_task(job: Dictionary) -> void:
+	var v := PackedVector3Array()
+	var n := PackedVector3Array()
+	for p in job.parts:
+		v.append_array(p[0])
+		n.append_array(p[1])
+		if p[2]: _append_reversed(v, n, p[0], p[1])
+	var sa := []; sa.resize(Mesh.ARRAY_MAX)
+	sa[Mesh.ARRAY_VERTEX] = v; sa[Mesh.ARRAY_NORMAL] = n
+	# not welded: SurfaceTool.index() saves ~57% of the vertices but costs about twice the build time
+	var sm := ArrayMesh.new()
+	sm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, sa, [], {}, Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
+	job.mesh = sm
+
+# main thread, every view sync: start the queued jobs, attach finished proxies (wait = block until all are done)
+static func poll_shadow_proxies(wait := false) -> void:
+	if not _proxy_queue.is_empty():
+		var jobs := _proxy_queue
+		_proxy_queue = []
+		_proxy_batches.append({"task": WorkerThreadPool.add_task(_proxy_batch.bind(jobs), false, "shadow proxies"), "jobs": jobs})
+	if _proxy_batches.is_empty(): return
+	var left: Array = []
+	for b in _proxy_batches:
+		if not wait and not WorkerThreadPool.is_task_completed(b.task):
+			left.append(b); continue
+		WorkerThreadPool.wait_for_task_completion(b.task)
+		for job in b.jobs: _proxy_land(job)
+	_proxy_batches = left
+
+# when a layer has all its proxies, its visuals stop casting
+static func _proxy_land(job: Dictionary) -> void:
+	var smi = instance_from_id(job.smi)
+	if is_instance_valid(smi): smi.mesh = job.mesh
+	var rid: int = job.root
+	var n: int = int(_proxy_pending.get(rid, 1)) - 1
+	if n > 0:
+		_proxy_pending[rid] = n
+		return
+	_proxy_pending.erase(rid)
+	var layer_root = instance_from_id(rid)
+	if not is_instance_valid(layer_root): return
+	for c in layer_root.get_children():
+		if c is GeometryInstance3D and c.has_meta("interim_cast"):
+			c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			c.remove_meta("interim_cast")
+
+# back faces of a double-sided surface, so the single back-culled proxy also casts from them
+static func _append_reversed(out_v: PackedVector3Array, out_n: PackedVector3Array, v: PackedVector3Array, n: PackedVector3Array) -> void:
+	var cnt := v.size() - v.size() % 3
+	var rv := PackedVector3Array(); rv.resize(cnt)
+	var rn := PackedVector3Array(); rn.resize(cnt)
+	for t in range(0, cnt, 3):
+		rv[t] = v[t]; rv[t + 1] = v[t + 2]; rv[t + 2] = v[t + 1]
+		rn[t] = -n[t]; rn[t + 1] = -n[t + 2]; rn[t + 2] = -n[t + 1]
+	out_v.append_array(rv)
+	out_n.append_array(rn)
 
 func _gx(n: Node3D) -> Transform3D:
 	var t = n.transform

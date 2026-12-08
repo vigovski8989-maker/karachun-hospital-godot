@@ -206,10 +206,12 @@ func _setup_nurse_props() -> void:
 		Geo.cyl(carried_tray, .014, .014, .010, cap, v + Vector3(0, .059, 0), 12)
 	for mi in carried_tray.find_children("*", "MeshInstance3D", true, false):
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	PropBake.bake(carried_tray)
 	add_child(carried_tray)
 
 const SKIN_SHADER = preload("res://shaders/skin_shoe.gdshader")
 const MeshLods = preload("res://scripts/view/mesh_lods.gd")
+const PropBake = preload("res://scripts/view/prop_bake.gd")
 var shoe_sms = []   # [ShaderMaterial, StandardMaterial3D proxy holding texture/tone/emission]
 static var _shoe_meshes = {}
 const FOOT_BONES := ["foot_l", "foot_r", "ball_l", "ball_r", "ball_leaf_l", "ball_leaf_r"]
@@ -355,6 +357,7 @@ func _shoes(col: Color) -> void:
 
 func _attach_rest(nm: String, node: Node3D, bone: String, xf: Transform3D) -> void:
 	if props.has(nm): return
+	PropBake.bake(node)
 	if node is MeshInstance3D:
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for mi in node.find_children("*", "MeshInstance3D", true, false):
@@ -435,6 +438,7 @@ func head_world() -> Vector3:
 
 func attach_prop(name: String, node: Node3D, bone := "Head", offset := Vector3.ZERO, rot := Vector3.ZERO) -> void:
 	if props.has(name) or skel == null: return
+	PropBake.bake(node)
 	if node is MeshInstance3D:
 		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	for mi in node.find_children("*", "MeshInstance3D", true, false):
@@ -1148,6 +1152,7 @@ func _mop() -> Node3D:
 		Geo.cyl(mop_shaft_piv, 0.0135, 0.0135, 1.30, Geo.mat(Color("#8c6239"), 0.58), Vector3(0, 0.65, 0), 8)
 		Geo.cyl(mop_shaft_piv, 0.016, 0.016, 0.17, Geo.mat(Color("#2d3339"), 0.72), Vector3(0, 1.22, 0), 8)
 		mop_node.top_level = true
+		PropBake.bake(mop_node)
 		add_child(mop_node)
 	return mop_node
 func _mop_spot(_sim, e):
@@ -2059,6 +2064,7 @@ func _ensure_elder_cane() -> Node3D:
 	for mi in elder_cane.find_children("*", "MeshInstance3D", true, false):
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	elder_cane.top_level = true
+	PropBake.bake(elder_cane)
 	add_child(elder_cane)
 	return elder_cane
 
@@ -2240,6 +2246,7 @@ func _surg_drape() -> Node3D:
 		m_t.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		var m_p := Geo.box(surg_drape_node, Vector3(0.22, 0.014, 0.26), patch, Vector3(0.0, 0.048, -0.05), 0.006)
 		m_p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		PropBake.bake(surg_drape_node)
 		add_child(surg_drape_node)
 		surg_drape_node.visible = false
 	return surg_drape_node

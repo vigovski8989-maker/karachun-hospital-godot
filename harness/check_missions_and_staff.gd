@@ -313,6 +313,21 @@ func _test_priority1_improvements() -> void:
 	_check(StaffProfiles.rank_title(male_nurse) == "Постовой медбрат", "nurse-2 gets masculine rank title")
 	var mn_puppet := view._make_puppet(male_nurse, true)
 	_check(mn_puppet.carried_tray != null, "male nurse carries kidney tray prop in 3D")
+	# phase 2.2: procedural props bake into one mesh per pivot, same bounds as the separate parts
+	var baked: Array = mn_puppet.carried_tray.find_children("*", "MeshInstance3D", true, false)
+	CharPuppet.PropBake.enabled = false
+	var raw_puppet := view._make_puppet(male_nurse, true)
+	CharPuppet.PropBake.enabled = true
+	var raw: Array = raw_puppet.carried_tray.find_children("*", "MeshInstance3D", true, false)
+	var raw_box := AABB()
+	for i in raw.size():
+		var b: AABB = raw[i].transform * raw[i].get_aabb()
+		raw_box = b if i == 0 else raw_box.merge(b)
+	var baked_box: AABB = baked[0].transform * baked[0].get_aabb() if baked.size() == 1 else AABB()
+	_check(raw.size() == 11 and baked.size() == 1 and baked[0].mesh.get_surface_count() == 1
+		and (baked_box.position - raw_box.position).length() < .001 and (baked_box.size - raw_box.size).length() < .001,
+		"kidney tray: 11 parts bake into one mesh with the same bounds (%d -> %d)" % [raw.size(), baked.size()])
+	raw_puppet.free()
 	mn_puppet.free()
 
 	var male_recep := {"id": 881, "type": "receptionist", "portrait": 4, "sex": "m", "skill": 92, "state": "idle", "x": 18.0, "y": 18.0, "name": "Валерий Талонов"}

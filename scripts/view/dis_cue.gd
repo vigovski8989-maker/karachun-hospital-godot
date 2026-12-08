@@ -103,6 +103,7 @@ static func build(p: CharPuppet, dis: String) -> void:
 			Geo.cyl(cane, 0.02, 0.02, 0.12, m.call(Color(0.08, 0.08, 0.08), 0.6), Vector3(0, -0.02, 0), 8)
 			Geo.sphere(cane, 0.02, m.call(Color(0.15, 0.15, 0.15), 0.6), Vector3(0, -1.0, 0))
 			cane.top_level = true
+			CharPuppet.PropBake.bake(cane)
 			p.add_child(cane); c_set(p, "cane", cane)
 		"blinknose":
 			var n = Node3D.new()

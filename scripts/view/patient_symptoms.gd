@@ -123,6 +123,7 @@ static func _ward_blanket(p) -> void:
 		Geo.box(blanket, Vector3(.57, .065, .96), _mat("#789d9c"), Vector3.ZERO, .026)
 		for z in [-.36, -.29]:
 			Geo.box(blanket, Vector3(.555, .01, .038), _mat("#c1d9cc"), Vector3(0, .034, z), .004)
+		CharPuppet.PropBake.bake(blanket)
 		p.add_child(blanket)
 		c.story_blanket = blanket
 	blanket.visible = show

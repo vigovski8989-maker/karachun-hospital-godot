@@ -75,6 +75,10 @@ static var _ghost_eye_mesh: SphereMesh
 static var _ghost_mat: StandardMaterial3D
 static var _ghost_eye_mat: StandardMaterial3D
 
+func _exit_tree() -> void:
+	# land the shadow proxies still building, so none of their meshes outlives the RenderingServer (quit right after a rebuild)
+	WorldBuild.poll_shadow_proxies(true)
+
 func _ready() -> void:
 	static_root = Node3D.new(); static_root.name = "Static"; add_child(static_root)
 	dyn_root = Node3D.new(); dyn_root.name = "Dyn"; add_child(dyn_root)
@@ -162,6 +166,7 @@ func structure_sig() -> String:
 	return s
 
 func sync(gdt: float) -> void:
+	WorldBuild.poll_shadow_proxies()
 	if sim == null or sim.S.is_empty(): return
 	var buildings := structure_sig()
 	var ns := buildings

@@ -116,6 +116,7 @@ func _stage_room(room: Dictionary) -> void:
 	room_model.add_child(builder.live)
 	builder._walls_and_rooms(sim.S.rooms)
 	builder._finish_layer()
+	WorldBuild.poll_shadow_proxies(true)   # land the shadow proxies (built off the main thread in a window)
 	_floor(builder, room, center)
 
 	var focus := center + Vector3(0, 0.85, 0)

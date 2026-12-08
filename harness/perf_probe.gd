@@ -7,6 +7,7 @@ extends SceneTree
 #   --focus=<staff type> (centre the camera on the first such worker, e.g. doctor)
 #   --seed=<n> (default 7; frame timing still makes runs differ slightly)
 #   --pan=1 (camera sweeps left-right across the map: max frame / frames over 33 ms; puppet churn)
+#   --nobake=1 (props unbaked), --noproxy=1 (hide static shadow proxies before --shot), --dcsplit=1 (draw calls per group)
 #   --lodcheck=1 and --shot=<png> need a window (no --headless): LOD presence, character triangle share, screenshot.
 # Run with APPDATA pointed at a scratch folder; saves go to user://harness/ anyway.
 
@@ -26,6 +27,7 @@ func _initialize() -> void:
 
 var ready := false
 func _setup() -> void:
+	if args.has("nobake"): load("res://scripts/view/prop_bake.gd").enabled = false   # parity check: props as separate meshes
 	game = load("res://scenes/main.tscn").instantiate()
 	root.add_child(game)
 	game.set_process(false)
@@ -136,6 +138,97 @@ func _process(delta: float) -> bool:
 
 var done := false
 func _finish() -> void:
+	var WB = load("res://scripts/view/world_build.gd")
+	if WB.get_script_method_list().any(func(m): return m.name == "poll_shadow_proxies"):
+		WB.poll_shadow_proxies(true)   # shadow proxies are built on worker threads: land them all first
+	if args.has("matcensus"):
+		var by_mat := {}
+		var shadow_n := 0
+		var total := 0
+		for m in game.view.geometry_root.find_children("*", "GeometryInstance3D", true, false):
+			if not m.is_visible_in_tree(): continue
+			total += 1
+			if m.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF: shadow_n += 1
+			var mat: Material = m.material_override
+			if mat == null and m is MeshInstance3D and m.mesh: mat = m.get_active_material(0)
+			var key := _mat_key(mat)
+			if not by_mat.has(key): by_mat[key] = [0, 0]
+			by_mat[key][0] += 1
+			if m is MeshInstance3D and m.mesh: by_mat[key][1] += int(RenderingServer.mesh_get_surface(m.mesh.get_rid(), 0).get("index_count", 0)) / 3
+		var keys := by_mat.keys()
+		keys.sort_custom(func(a, b): return by_mat[a][0] > by_mat[b][0])
+		var vtx_all := 0; var vtx_cast := 0
+		for m in game.view.geometry_root.find_children("*", "MeshInstance3D", true, false):
+			if not m.is_visible_in_tree() or m.mesh == null: continue
+			for si in m.mesh.get_surface_count():
+				var vc: int = int(RenderingServer.mesh_get_surface(m.mesh.get_rid(), si).get("vertex_count", 0))
+				vtx_all += vc
+				if m.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF: vtx_cast += vc
+		print("  matcensus vertices all ", vtx_all, " in shadow casters ", vtx_cast)
+		var proxies := 0
+		var bytes := {"proxy": 0, "visual": 0}
+		for m in game.view.geometry_root.find_children("*", "MeshInstance3D", true, false):
+			if not m.is_visible_in_tree() or m.mesh == null: continue
+			var is_proxy: bool = m.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+			if is_proxy: proxies += 1
+			for si in m.mesh.get_surface_count():
+				var sd: Dictionary = RenderingServer.mesh_get_surface(m.mesh.get_rid(), si)
+				var b: int = sd.get("vertex_data", PackedByteArray()).size() + sd.get("attribute_data", PackedByteArray()).size() + sd.get("index_data", PackedByteArray()).size()
+				bytes["proxy" if is_proxy else "visual"] += b
+		print("  matcensus shadow proxies ", proxies, "  vertex memory MB: proxies %.1f, visual static %.1f" % [bytes.proxy / 1048576.0, bytes.visual / 1048576.0])
+		var self_cast := {}
+		for m in game.view.geometry_root.find_children("*", "MeshInstance3D", true, false):
+			if not m.is_visible_in_tree() or m.cast_shadow in [GeometryInstance3D.SHADOW_CASTING_SETTING_OFF, GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY]: continue
+			var sm: Material = m.material_override if m.material_override else (m.get_active_material(0) if m.mesh else null)
+			var sk: String = _mat_key(sm) + (" path=" + sm.shader.resource_path if sm is ShaderMaterial and sm.shader else "")
+			if sm is BaseMaterial3D: sk += " transp=%d" % (sm as BaseMaterial3D).transparency
+			self_cast[sk] = self_cast.get(sk, 0) + 1
+		for k in self_cast: print("  matcensus self-cast ", self_cast[k], "x ", k)
+		print("  matcensus geometry instances ", total, " (casting shadow ", shadow_n, "), distinct materials ", keys.size())
+		for k in keys.slice(0, 25): print("  matcensus ", by_mat[k][0], "x  ", k)
+		var per_kind := {}
+		for lk in game.view.wb._layers:
+			var kind: String = str(lk).get_slice(":", 0)
+			var b = game.view.wb._layers[lk].builder
+			var n := 0
+			for mi in b.root.get_children(): if mi is MeshInstance3D and mi.visible: n += 1
+			if not per_kind.has(kind): per_kind[kind] = [0, 0]
+			per_kind[kind][0] += 1
+			per_kind[kind][1] += n
+		print("  matcensus layers kind -> [layers, meshes] ", per_kind)
+		var parents := {}
+		for c in game.view.geometry_root.get_children(): parents[c.get_class()] = parents.get(c.get_class(), 0) + 1
+		print("  matcensus direct children by class ", parents)
+	if args.has("dcsplit"):
+		# draw calls per scene group (needs a window): hide one group for a few frames and read the drop,
+		# once with shadows on (group total incl. its shadow draws) and once with the sun shadow off (main pass only)
+		var v = game.view
+		var grp := {"static geometry": v.geometry_root, "fixtures": v.fixtures_root, "chars": v.chars_root,
+			"street life": v.street_life, "ambulance": v.ambulance_view}
+		var lit := []
+		for l in game.find_children("*", "Light3D", true, false):
+			if l.shadow_enabled and l.is_visible_in_tree(): lit.append(l)
+		for pass_shadow in [true, false]:
+			for l in lit: l.shadow_enabled = pass_shadow
+			for i in 4: await RenderingServer.frame_post_draw
+			var base := Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)
+			var out := []
+			for gname in grp:
+				var node: Node3D = grp[gname]
+				if node == null or not node.visible: continue
+				node.visible = false
+				for i in 4: await RenderingServer.frame_post_draw
+				out.append("%s %d" % [gname, base - Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)])
+				node.visible = true
+			# dyn_root minus fixtures: hide its other children
+			var hid := []
+			for c in v.dyn_root.get_children():
+				if c != v.fixtures_root and c is Node3D and c.visible: c.visible = false; hid.append(c)
+			for i in 4: await RenderingServer.frame_post_draw
+			out.append("dyn w/o fixtures %d" % (base - Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)))
+			for c in hid: c.visible = true
+			print("  dcsplit shadows ", "on " if pass_shadow else "off", " total ", base, ": ", ", ".join(out))
+		for l in lit: l.shadow_enabled = true
 	if args.has("lodcheck"):
 		var with_lods := 0; var without := 0; var shoe := 0
 		var samples := {}
@@ -195,6 +288,35 @@ func _finish() -> void:
 					var k: String = m.get_class() + ":" + str(m.name).left(18)
 					kinds[k] = kinds.get(k, 0) + 1
 			print("  census biggest puppet: ", kinds)
+			var chains := {}
+			for m in biggest.find_children("*", "GeometryInstance3D", true, false):
+				if not m.is_visible_in_tree(): continue
+				var ch := []
+				var q2: Node = m.get_parent()
+				while q2 != biggest and q2 != null:
+					ch.push_front(q2.get_class() + ("(" + str(q2.bone_name) + ")" if q2 is BoneAttachment3D else ""))
+					q2 = q2.get_parent()
+				var mm = m.mesh if m is MeshInstance3D else null
+				var k4: String = "/".join(ch) + " :: " + ("null" if mm == null else mm.get_class()) + " skin=" + str(m.skin != null if m is MeshInstance3D else false)
+				chains[k4] = chains.get(k4, 0) + 1
+			for k in chains: print("  census biggest chain ", chains[k], "  ", k)
+			# where puppet instances come from: prop name (BoneAttachment3D in p.props) or body/clothes
+			var src := {}
+			for c in game.view.chars_root.get_children():
+				if not c.visible: continue
+				var owner_of := {}
+				for nm in c.props: owner_of[c.props[nm]] = str(nm)
+				for m in c.find_children("*", "GeometryInstance3D", true, false):
+					if not m.is_visible_in_tree(): continue
+					var k3 := "body"
+					var q: Node = m
+					while q != c and q != null:
+						if owner_of.has(q): k3 = "prop:" + owner_of[q]; break
+						q = q.get_parent()
+					src[k3] = src.get(k3, 0) + 1
+			var sks := src.keys()
+			sks.sort_custom(func(a, b): return src[a] > src[b])
+			for k in sks.slice(0, 20): print("  census puppet src ", src[k], "  ", k)
 		var st_kinds := {}
 		var uniq := {}
 		for m in game.view.find_children("*", "GeometryInstance3D", true, false):
@@ -216,6 +338,10 @@ func _finish() -> void:
 		pp.queue_free()
 	print("  make_puppet+first sync ms: ", mk)
 	if args.has("shot"):
+		if args.has("noproxy"):   # negative control for the shadow parity diff
+			for n in game.view.geometry_root.find_children("*", "GeometryInstance3D", true, false):
+				if n.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY: n.visible = false
+			for i in 3: await RenderingServer.frame_post_draw
 		await RenderingServer.frame_post_draw
 		root.get_texture().get_image().save_png(str(args.shot))
 		print("  shot saved ", args.shot)
@@ -259,6 +385,17 @@ func _view_parts(gdt: float) -> void:
 		if frame > warm: parts[st[0]] = parts.get(st[0], 0.0) + (Time.get_ticks_usec() - a) / 1000.0
 	if frame == warm + count:
 		for k in parts: print("  view.%-22s avg %.2f ms" % [k, parts[k] / count])
+
+static func _mat_key(mat: Material) -> String:
+	if mat == null: return "<none>"
+	var id := mat.resource_name if mat.resource_name != "" else ""
+	if mat is ShaderMaterial:
+		return "Shader " + (mat.shader.resource_path.get_file() if mat.shader else "?") + " " + id
+	if mat is StandardMaterial3D:
+		var sm: StandardMaterial3D = mat
+		var tex := sm.albedo_texture.resource_path.get_file() if sm.albedo_texture else "-"
+		return "Std tex=%s vc=%s tr=%d cull=%d emis=%s shade=%d r=%.2f m=%.1f col=%s %s" % [tex, sm.vertex_color_use_as_albedo, sm.transparency, sm.cull_mode, sm.emission_enabled, sm.shading_mode, sm.roughness, sm.metallic, sm.albedo_color.to_html(false), id]
+	return mat.get_class()
 
 func _avg(a: Array) -> float:
 	var s := 0.0
