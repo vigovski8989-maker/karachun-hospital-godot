@@ -53,8 +53,18 @@ static func lib() -> AnimationLibrary:
 		src.free()
 	return _lib
 
+# Model scenes are kept once loaded: nothing else holds the PackedScene after instantiate(), so every new
+# puppet used to read and parse its GLB scene again (tens of ms, ~7 MB for the doctor).
+static var _scenes := {}
+static func model_scene(glb: String) -> PackedScene:
+	var ps: PackedScene = _scenes.get(glb)
+	if ps == null:
+		ps = load(glb) as PackedScene
+		_scenes[glb] = ps
+	return ps
+
 func setup(glb: String, tint = null, scale_k := 1.0) -> void:
-	model = load(glb).instantiate()
+	model = model_scene(glb).instantiate()
 	add_child(model)
 	model.scale = Vector3.ONE * scale_k
 	skel = model.find_child("Skeleton3D", true, false)
@@ -199,6 +209,7 @@ func _setup_nurse_props() -> void:
 	add_child(carried_tray)
 
 const SKIN_SHADER = preload("res://shaders/skin_shoe.gdshader")
+const MeshLods = preload("res://scripts/view/mesh_lods.gd")
 var shoe_sms = []   # [ShaderMaterial, StandardMaterial3D proxy holding texture/tone/emission]
 static var _shoe_meshes = {}
 const FOOT_BONES := ["foot_l", "foot_r", "ball_l", "ball_r", "ball_leaf_l", "ball_leaf_r"]
@@ -253,9 +264,12 @@ static func _shoe_mesh(key: String, mi: MeshInstance3D) -> ArrayMesh:
 	am.blend_shape_mode = src.blend_shape_mode
 	var bsa = src.surface_get_blend_shape_arrays(0)
 	var flags = src.surface_get_format(0) & (Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS)
-	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, bsa, {}, flags)
+	# keep the importer's LODs: the foot puff moves vertices but never reorders them
+	var lods := MeshLods.source_lods(src, 0)
+	am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, bsa, lods, flags)
 	if am.get_surface_count() == 0:
 		_shoe_meshes[key] = null; return null
+	if lods.is_empty() and MeshLods.enabled(): am = MeshLods.with_lods(am)
 	_shoe_meshes[key] = am
 	return am
 
@@ -809,6 +823,22 @@ var vel = Vector3.ZERO
 var _prev_tgt = Vector3.INF
 var nav_pts = []
 var nav_goal = Vector2i(-9999, -9999)
+var hidden_at_ms := 0   # when the view last culled this puppet (pooled while off-screen)
+
+# Pooled puppet coming back on screen after its entity moved away: drop every view-only route and
+# start from the sim position, as a freshly built puppet would. Pose, look and props are kept.
+func teleport(pos: Vector3, yaw: float) -> void:
+	position = pos
+	rotation.y = yaw
+	nav_pos = null
+	nav_pts.clear()
+	nav_goal = Vector2i(-9999, -9999)
+	sep_off = Vector3.ZERO
+	_prev_tgt = Vector3.INF
+	vw_pos = null
+	vw_pts.clear()
+	vw_goal = ""
+	vw_arrived = false
 var nav_replan = 0.0
 var _nav_yaw := INF
 var _nav_turning := false

@@ -4,6 +4,9 @@ extends SceneTree
 #   godot --path . -s res://harness/perf_probe.gd -- --lv=5 --days=80 --frames=400 --gfx=high
 # Options: --speed=1|2|4  --zoom=<cam zoom>  --advtest=1 (AnimationPlayer.advance cost, --advdt=<s>)
 #   --parts=1 (view.sync split; mirrors world_view.sync, keep in step with it)  --census=1 (geometry counts)
+#   --focus=<staff type> (centre the camera on the first such worker, e.g. doctor)
+#   --seed=<n> (default 7; frame timing still makes runs differ slightly)
+#   --pan=1 (camera sweeps left-right across the map: max frame / frames over 33 ms; puppet churn)
 #   --lodcheck=1 and --shot=<png> need a window (no --headless): LOD presence, character triangle share, screenshot.
 # Run with APPDATA pointed at a scratch folder; saves go to user://harness/ anyway.
 
@@ -27,6 +30,9 @@ func _setup() -> void:
 	root.add_child(game)
 	game.set_process(false)
 	game.snd_node.on = false
+	var seed_v := int(args.get("seed", "7"))
+	seed(seed_v)
+	game.sim.rng.seed = seed_v
 	game.start_level(int(args.get("lv", "4")), false)
 	var ap = AutoPlayer.new(game.sim)
 	game.sim.speed = 4
@@ -42,6 +48,12 @@ func _setup() -> void:
 	if args.has("zoom"):
 		game.cam.zoom = float(args.zoom)
 		game.cam.apply()
+	if args.has("focus"):
+		for st in game.sim.S.staff:
+			if st.type == str(args.focus) and st.get("state", "") != "shift_home":
+				game.cam.focus = Vector3(float(st.x) + .5, 0.0, float(st.y) + .5)
+				game.cam.apply()
+				break
 	ready = true
 
 func _process(delta: float) -> bool:
@@ -50,6 +62,12 @@ func _process(delta: float) -> bool:
 	var dt := 1.0 / 60.0
 	var speed: int = maxi(1, int(game.sim.speed))
 	var pace: float = game.GAME_PACE * float(speed)
+	if args.has("pan") and frame > warm:
+		var S: Dictionary = game.sim.S
+		var u := float(frame - warm) / 240.0
+		var k := absf(fposmod(u, 2.0) - 1.0)
+		game.cam.focus = Vector3(lerpf(4.0, float(S.w) - 4.0, k), 0.0, float(S.h) * 0.5)
+		game.cam.apply()
 	var t0 := Time.get_ticks_usec()
 	game.sim.step(dt * pace / float(speed))
 	var t1 := Time.get_ticks_usec()
@@ -67,6 +85,20 @@ func _process(delta: float) -> bool:
 			if pp.visible: pp.ap.advance(adv_dt)
 		adv_sum += (Time.get_ticks_usec() - a0) / 1000.0
 	if frame > warm:
+		var cur := {}
+		var made_now := []
+		for id in game.view.puppets:
+			var pp = game.view.puppets[id]
+			cur[pp.get_instance_id()] = true
+			if not _known.has(pp.get_instance_id()):
+				made += 1
+				made_now.append(str(pp.kind, ":", pp.get_meta("vis_role", "")))
+		if (t2 - t1) / 1000.0 > 50.0 and frame > warm + 1:
+			slow_frames.append("view %.0f ms, built %s" % [(t2 - t1) / 1000.0, made_now])
+		for iid in _known:
+			if not cur.has(iid): freed += 1
+		_known = cur
+		if frame == warm + 1: made = 0
 		rows.sim.append((t1 - t0) / 1000.0)
 		rows.view.append((t2 - t1) / 1000.0)
 		rows.hud.append((t3 - t2) / 1000.0)
@@ -80,6 +112,10 @@ func _process(delta: float) -> bool:
 		print("PROBE lv=", S.lv, " day=", S.day, " speed=", game.sim.speed, " gfx=", game.gfx, " pats=", S.pats.size(),
 			" staff=", S.staff.size(), " rooms=", S.rooms.size(), " items=", S.items.size(), " puppets=", game.view.puppets.size(),
 			" nodes=", get_node_count())
+		var over := 0
+		for v in rows.total: if v > 33.0: over += 1
+		for sf in slow_frames.slice(0, 8): print("  slow frame: ", sf)
+		print("  frames over 33 ms: ", over, " of ", rows.total.size(), "   puppets created: ", made, "  freed: ", freed)
 		for k in ["sim", "view", "hud", "total"]:
 			var a: Array = rows[k].duplicate()
 			a.sort()
@@ -186,6 +222,10 @@ func _finish() -> void:
 	quit()
 
 var adv_sum := 0.0
+var made := 0
+var slow_frames := []
+var freed := 0
+var _known := {}
 var adv_dt := 0.0
 var parts := {}
 func _view_parts(gdt: float) -> void:

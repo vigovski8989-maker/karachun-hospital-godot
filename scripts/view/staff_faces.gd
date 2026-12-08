@@ -1,6 +1,7 @@
 extends RefCounted
 
 const MESH_DIR := "res://assets/chars/staff_faces/"
+const MeshLods = preload("res://scripts/view/mesh_lods.gd")
 const PORTRAIT_DIR := "res://assets/ui/staff/"
 
 const MODELS := {
@@ -91,6 +92,7 @@ const BUILDS := {
 }
 
 static var _aux_meshes: Dictionary = {}
+static var _face_meshes: Dictionary = {}   # baked bodies stay loaded even while no puppet wears them
 static var _portrait_cache: Dictionary = {}
 
 static func build_spec(role: String, variant: int) -> Dictionary:
@@ -173,7 +175,10 @@ static func apply(actor: CharPuppet, role: String, variant: int) -> void:
 		return
 	var file := MESH_DIR + "%s-%d.res" % [role, v_idx]
 	if ResourceLoader.exists(file):
-		var shaped := load(file) as ArrayMesh
+		var shaped: ArrayMesh = _face_meshes.get(file)
+		if shaped == null:
+			shaped = load(file) as ArrayMesh
+			_face_meshes[file] = shaped
 		if shaped and shaped.get_surface_count() > 0:
 			var orig_mats: Array[Material] = []
 			for idx in surface.mesh.get_surface_count():
@@ -227,6 +232,7 @@ static func _apply_doctor_aux_build(actor: CharPuppet, v_idx: int, bspec: Dictio
 
 static func _sculpt_mesh(src: ArrayMesh, bspec: Dictionary) -> ArrayMesh:
 	var dst := ArrayMesh.new()
+	var lods_missing := false
 	for s in src.get_surface_count():
 		var arrays := src.surface_get_arrays(s)
 		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
@@ -245,8 +251,12 @@ static func _sculpt_mesh(src: ArrayMesh, bspec: Dictionary) -> ArrayMesh:
 		arrays[Mesh.ARRAY_VERTEX] = verts
 		arrays[Mesh.ARRAY_NORMAL] = norms
 		var flags := src.surface_get_format(s) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS
-		dst.add_surface_from_arrays(src.surface_get_primitive_type(s), arrays, [], {}, flags)
+		# the warp moves vertices without reordering them, so the importer's LODs still index correctly
+		var lods := MeshLods.source_lods(src, s)
+		lods_missing = lods_missing or lods.is_empty()
+		dst.add_surface_from_arrays(src.surface_get_primitive_type(s), arrays, [], lods, flags)
 		dst.surface_set_material(s, src.surface_get_material(s))
+	if lods_missing and MeshLods.enabled(): return MeshLods.with_lods(dst)
 	return dst
 
 static func _spectacles(actor: CharPuppet, role: String) -> void:

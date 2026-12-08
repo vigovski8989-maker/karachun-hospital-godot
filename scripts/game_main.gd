@@ -36,6 +36,7 @@ var music_on := true
 var music_vol := 0.42
 var sfx_vol := 0.85
 var day_night_on := true
+var battery_saver := false   # 30 FPS cap instead of 60
 var active_slot := 0
 var interface_scale := 100
 var claw_id := -1
@@ -124,6 +125,7 @@ func _ready() -> void:
 	cam.hud = hud
 	set_gfx(gfx, false)
 	_parse_args()
+	apply_frame_cap()
 	_apply_sh_dbg()
 	# start: continue last level if saved, else level 1, then show level select (as 45.x)
 	var last = _last_lv()
@@ -343,6 +345,9 @@ func _env() -> void:
 	sun.shadow_normal_bias = 0.72
 	add_child(sun)
 
+const GFX_ANIM_STEP := {"high": 3, "medium": 4, "low": 6}
+const CPU_RELIEF_ANIM_STEP := 8
+
 func set_gfx(q: String, persist := true) -> void:
 	if q not in ["low", "medium", "high"]: q = "medium"
 	gfx = q
@@ -364,7 +369,7 @@ func set_gfx(q: String, persist := true) -> void:
 			sun.directional_shadow_max_distance = 80.0
 			vp.scaling_3d_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_2X
-			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED   # FXAA on top of MSAA only blurred textures and signs
 			env.environment.glow_enabled = false
 		_:
 			interior_lamps = 16
@@ -373,11 +378,11 @@ func set_gfx(q: String, persist := true) -> void:
 			sun.directional_shadow_max_distance = 90.0
 			vp.scaling_3d_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_4X
-			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
+			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 			env.environment.glow_enabled = false
 	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas, true)
 	view.set_interior_light_budget(interior_lamps)
-	view.distant_animation_step = {"high": 3, "medium": 4, "low": 6}[q]
+	view.distant_animation_step = GFX_ANIM_STEP[q]
 	if persist:
 		gfx_user = true
 		_save_settings()
@@ -466,9 +471,10 @@ func _process(delta: float) -> void:
 	_sync_ghost()
 	hud.tick(dt)
 	autosave_t += dt
-	if not gfx_user and in_game and not boot_check and not auto_play and shot_path == "" and not hud.modal_bg.visible and sim.speed > 0:
-		var next_quality: String = adaptive_quality.sample(delta, gfx, _default_graphics())
+	if not gfx_user and not battery_saver and in_game and not boot_check and not auto_play and shot_path == "" and not hud.modal_bg.visible and sim.speed > 0:
+		var next_quality: String = adaptive_quality.sample(delta, gfx, _default_graphics(), _frame_cpu_ms(), _frame_gpu_ms())
 		if next_quality != gfx: set_gfx(next_quality, false)
+		view.distant_animation_step = CPU_RELIEF_ANIM_STEP if adaptive_quality.cpu_bound else GFX_ANIM_STEP[gfx]
 	if autosave_t > 60:
 		autosave_t = 0
 		if in_game: save_game(true)
@@ -1158,6 +1164,7 @@ func _load_settings() -> void:
 	music_vol = clampf(float(st.get("music_vol", 0.42)), 0.0, 1.0)
 	sfx_vol = clampf(float(st.get("sfx_vol", 0.85)), 0.0, 1.0)
 	day_night_on = bool(st.get("day_night", true))
+	battery_saver = bool(st.get("battery_saver", false))
 	active_slot = clampi(int(st.get("slot", 0)), 0, 2)
 	var saved_scale := int(st.get("interface_scale", 100))
 	interface_scale = saved_scale if saved_scale in [90, 100, 110] else 100
@@ -1170,6 +1177,7 @@ func _save_settings() -> void:
 	st.music_vol = music_vol
 	st.sfx_vol = sfx_vol
 	st.day_night = day_night_on
+	st.battery_saver = battery_saver
 	st.slot = active_slot
 	st.interface_scale = interface_scale
 	if gfx_user: st.gfx = gfx
@@ -1202,6 +1210,28 @@ func set_sfx_vol(v: float) -> void:
 	if snd_node:
 		snd_node.sfx_vol = sfx_vol
 	_save_settings()
+# Normal play is capped at 60 FPS (30 with the battery saver): an uncapped phone renders frames nobody sees
+# and heats up. Checks, probes and debug launches (their own storage folder) stay uncapped.
+func _frame_cpu_ms() -> float:
+	if not _render_timing: return 0.0
+	return Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0 + RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
+
+func _frame_gpu_ms() -> float:
+	if not _render_timing: return 0.0
+	return RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+
+var _render_timing := false
+func apply_frame_cap() -> void:
+	if not _render_timing and DisplayServer.get_name() != "headless":
+		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
+		_render_timing = true
+	Engine.max_fps = (30 if battery_saver else 60) if storage_dir == "user://" else 0
+
+func set_battery_saver(on: bool) -> void:
+	battery_saver = on
+	apply_frame_cap()
+	_save_settings()
+
 func toggle_day_night() -> void:
 	day_night_on = not day_night_on
 	_save_settings()

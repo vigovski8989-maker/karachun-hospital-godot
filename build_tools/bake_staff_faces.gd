@@ -3,6 +3,7 @@
 extends SceneTree
 
 const Faces = preload("res://scripts/view/staff_faces.gd")
+const MeshLods = preload("res://scripts/view/mesh_lods.gd")
 
 const RECIPES := {
 	"doctor": [
@@ -162,6 +163,7 @@ func _bake() -> void:
 			var recipe: Dictionary = variants[variant]
 			var bspec: Dictionary = Faces.build_spec(role, variant)
 			var mesh := _compose_character(role, variant, recipe, bspec, target_skin)
+			mesh = MeshLods.with_lods(mesh)   # heavy bodies get LODs (see build_tools/add_staff_face_lods.gd)
 			var out_path := Faces.MESH_DIR + "%s-%d.res" % [role, variant]
 			if ResourceSaver.save(mesh, out_path, ResourceSaver.FLAG_COMPRESS) != OK:
 				printerr("Failed saving ", out_path)

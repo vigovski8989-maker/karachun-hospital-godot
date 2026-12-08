@@ -58,6 +58,16 @@ func _check_adaptation() -> void:
 	check(_advance_frames(controller, "low", 60.0, 5.0) == "low", "short recovery avoids oscillating")
 	check(controller.sample(.8, "low", "medium") == "low", "resume from a long frame starts a fresh measurement")
 	check(_advance_frames(controller, "low", 60.0, 18.5) == "medium", "good sustained FPS restores the mobile default")
+	var cpu_side := Quality.new()
+	var q := "medium"
+	for i in roundi(30.0 * 9.0): q = cpu_side.sample(1.0 / 30.0, q, "medium", 30.0, 12.0)
+	check(q == "medium" and cpu_side.cpu_bound, "slow frames spent on the CPU keep the graphics preset and ask for CPU relief")
+	q = "medium"
+	var gpu_side := Quality.new()
+	for i in roundi(30.0 * 9.0): q = gpu_side.sample(1.0 / 30.0, q, "medium", 12.0, 30.0)
+	check(q == "low" and not gpu_side.cpu_bound, "slow frames spent on the GPU still drop one preset")
+	for i in roundi(60.0 * 6.0): cpu_side.sample(1.0 / 60.0, "medium", "medium", 8.0, 6.0)
+	check(not cpu_side.cpu_bound, "a fast interval ends the CPU relief")
 
 func _check_hints() -> void:
 	var game := GameMain.new()

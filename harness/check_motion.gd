@@ -175,8 +175,21 @@ func _check_culled_actors() -> void:
 	camera.apply()
 	view.sync(0.0)
 	var visible: CharPuppet = view.puppets.get(far_patient.id)
-	_check(visible != null and visible.position.distance_to(camera.focus) < .1 and not view.puppets.has(near_patient.id),
-		"panning while paused rebuilds a model at its saved position")
+	var pooled: CharPuppet = view.puppets.get(near_patient.id)
+	_check(visible != null and visible.position.distance_to(camera.focus) < .1 and pooled != null and not pooled.visible,
+		"panning while paused builds the new model at its saved position and pools the old one hidden")
+	near_patient.x = 9; near_patient.y = 12
+	camera.focus = Vector3(9.5, 0.0, 12.5)
+	camera.apply()
+	view.sync(0.0)
+	_check(view.puppets.get(near_patient.id) == pooled and pooled.visible and pooled.position.distance_to(camera.focus) < .1,
+		"panning back re-shows the pooled model where its patient now is, without rebuilding it")
+	view.puppet_keep_ms = -1
+	camera.focus = Vector3(33.5, 0.0, 24.5)
+	camera.apply()
+	view.sync(0.0)
+	view.sync(0.0)
+	_check(not view.puppets.has(near_patient.id), "a model pooled past the keep time is released")
 	view.queue_free()
 	camera.queue_free()
 

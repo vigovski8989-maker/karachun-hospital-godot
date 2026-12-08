@@ -2292,6 +2292,9 @@ func _menu_settings() -> void:
 		btn("Средняя", func(): game.set_gfx("medium"); show_menu(), "on" if game.gfx_user and gq == "medium" else ""),
 		btn("Высокая", func(): game.set_gfx("high"); show_menu(), "on" if game.gfx_user and gq == "high" else "")],
 		"В режиме «Авто» игра облегчает тени и дальние анимации при падении частоты кадров.")
+	row("Частота кадров", [btn("60 кадров", func(): game.set_battery_saver(false); show_menu(), "" if game.battery_saver else "on"),
+		btn("30 · экономия", func(): game.set_battery_saver(true); show_menu(), "on" if game.battery_saver else "")],
+		"30 кадров в секунду бережёт батарею и меньше греет телефон.")
 	row("День и ночь", [btn("Живой свет" if game.day_night_on else "Только день", func(): game.toggle_day_night(); show_menu(), "on" if game.day_night_on else "")], "Настройка света. Состав ночной смены задаётся в разделе «Персонал».")
 	if game and game.view:
 		var hm_cur: String = game.view.heatmap_mode

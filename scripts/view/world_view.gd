@@ -17,7 +17,8 @@ var geometry_root: Node3D
 var fixtures_root: Node3D
 var chars_root: Node3D
 var doors = {}          # room id -> {leaf: Node3D, side}
-var puppets = {}        # entity id -> CharPuppet
+var puppets = {}        # entity id -> CharPuppet (hidden ones are pooled off-screen, see _sync_one)
+var puppet_keep_ms := 20000
 var sig = ""
 var _structure_sig := ""
 var mats = {}
@@ -215,6 +216,7 @@ func reset_level() -> void:
 	# Another save can reuse the same IDs for completely different people and rooms.
 	for p in puppets.values(): p.queue_free()
 	puppets.clear()
+	_queue_prewarm()
 	if ambulance_view: ambulance_view.clear_stretchers()
 	for em in emotes:
 		if is_instance_valid(em.n): em.n.queue_free()
@@ -529,7 +531,7 @@ func _sync_litter(gdt := 0.0) -> void:
 		var o = t.get("o")
 		if not (o is Dictionary and o.has("x")): continue
 		var cp: CharPuppet = puppets.get(s.id)
-		if cp == null or cp.mop_tip_world == Vector3.INF: continue
+		if cp == null or not cp.visible or cp.mop_tip_world == Vector3.INF: continue
 		var rem_t := -1.0
 		var max_t := 4.5 if o.get("v") else 2.0
 		if s.get("cl") is Dictionary and s.cl.has("t"):
@@ -876,7 +878,43 @@ func _hat() -> Node3D:
 	Geo.cyl(n, 0.095, 0.1, 0.13, m, Vector3(0, 0.07, 0), 18)
 	return n
 
+# Build-and-drop one throwaway puppet per staff look (and per patient) right after a level loads, one per
+# frame, while the intro or resume screen is usually up. It fills the model, baked-body and doctor-clothes
+# caches, so the first time each look walks into view later costs a normal build instead of 70-270 ms.
+# A newly hired look is queued the same way, so its first build happens while the hiring panel is open.
+var _prewarm: Array = []
+var _warmed_looks := {}     # staff type:variant whose caches are filled (they stay filled across levels)
+var _staff_count_seen := -1
+func _queue_prewarm() -> void:
+	_prewarm.clear()
+	if sim == null or sim.S.is_empty(): return
+	_queue_staff_looks()
+	for e in sim.S.pats:
+		_prewarm.append([e, false])
+
+func _queue_staff_looks() -> void:
+	_staff_count_seen = sim.S.staff.size()
+	for e in sim.S.staff:
+		var key := str(e.type, ":", StaffProfiles.portrait_variant(e))
+		if not _warmed_looks.has(key):
+			_warmed_looks[key] = true
+			_prewarm.append([e, true])
+
+func _prewarm_step() -> void:
+	while not _prewarm.is_empty():
+		var job: Array = _prewarm.pop_back()
+		var e: Dictionary = job[0]
+		if puppets.has(e.get("id", -1)): continue
+		if not (sim.S.staff.has(e) or sim.S.pats.has(e)): continue
+		var p := _make_puppet(e, job[1])
+		p.hide()
+		p.queue_free()
+		return
+
 func _sync_chars(gdt: float) -> void:
+	if not audit_all:
+		if sim.S.staff.size() != _staff_count_seen: _queue_staff_looks()
+		if not _prewarm.is_empty(): _prewarm_step()
 	var seen = {}
 	var focus = Vector3.ZERO
 	if cam and cam.has_method("get_focus"): focus = cam.get_focus()
@@ -1045,14 +1083,24 @@ func _sync_one(e: Dictionary, staff: bool, gdt: float, seen: Dictionary, focus: 
 	var p: CharPuppet = puppets.get(id)
 	var position_on_map := Vector3(float(e.x) + .5, 0.0, float(e.y) + .5)
 	var local := camera_space * position_on_map
-	# Retain actors farther from the edge than the distance needed to load them.
-	# This avoids re-creating models on small camera pans.
-	var margin := 2.5 if p == null else 4.5
+	# Show actors 2.5 tiles beyond the edge, hide them 4.5 tiles beyond it (hysteresis against flicker).
+	# A hidden puppet stays pooled for puppet_keep_ms: panning back and forth re-shows it instead of
+	# rebuilding the model (3-67 ms each, more for a doctor variant seen for the first time).
+	var pooled := p != null and not p.visible
+	var margin := 2.5 if p == null or pooled else 4.5
 	if absf(local.x) > half_view.x + margin or absf(local.y) > half_view.y + margin:
-		if p != null: p.hide()
+		if p != null:
+			if p.visible:
+				p.hide()
+				p.hidden_at_ms = Time.get_ticks_msec()
+			if Time.get_ticks_msec() - p.hidden_at_ms <= puppet_keep_ms: seen[id] = true
 		return
 	seen[id] = true
 	var new_puppet := p == null
+	if pooled:
+		var yaw_now := float(e.yaw) if e.get("yaw") != null else CharPuppet.dir_yaw(e.get("dir"))
+		var drift := Vector2(p.position.x - p.sep_off.x - position_on_map.x, p.position.z - p.sep_off.z - position_on_map.z)
+		if drift.length() > 1.5: p.teleport(position_on_map, yaw_now)
 	if staff and p != null:
 		_staff_department(p, e)
 		var duty := _staff_vis_role(e)
@@ -1097,7 +1145,7 @@ func _sync_one(e: Dictionary, staff: bool, gdt: float, seen: Dictionary, focus: 
 		p.lod_every = distant_animation_step
 	# Camera culling and new entities still work on pause; existing poses,
 	# route progress and separation offsets do not advance.
-	if gdt > 0.0 or new_puppet:
+	if gdt > 0.0 or new_puppet or pooled:
 		p.previous_visual_position = p.position
 		p.previous_walk_position = p._prev_tgt if p._prev_tgt.is_finite() else p.position - p.sep_off
 		p.sync(sim, e, gdt, self)
@@ -1447,18 +1495,18 @@ func _tick_emotes(gdt: float) -> void:
 			m.n.queue_free(); emotes.remove_at(i)
 
 func on_died(id) -> void:
-	if not puppets.has(id): return
+	if not puppets.has(id) or not puppets[id].visible: return
 	var body: Node3D = puppets[id]
 	_emote(body.position, "💀")
 	for k in puppets:
 		if k == id: continue
 		var q = puppets[k]
-		if q.position.distance_to(body.position) < 4.5:
+		if q.visible and q.position.distance_to(body.position) < 4.5:
 			q.shock_t = 1.6
 			q.shock_at = body.position
 
 func on_healed(id) -> void:
-	if not puppets.has(id): return
+	if not puppets.has(id) or not puppets[id].visible: return
 	var p: CharPuppet = puppets[id]
 	var effect := DisCue.StorySymptoms.cure_effect(self, p)
 	if effect.is_empty(): _emote(p.position, "💚")
@@ -1610,7 +1658,7 @@ func _tick_projectiles(gdt: float) -> void:
 		var p0: Vector3 = pr.p0
 		var p1: Vector3 = pr.p1
 		var vid: int = int(pr.get("victim", -1))
-		if puppets.has(vid) and is_instance_valid(puppets[vid]):
+		if puppets.has(vid) and is_instance_valid(puppets[vid]) and puppets[vid].visible:
 			p1 = puppets[vid].global_position + Vector3(0, 1.28, 0)
 		var cur: Vector3 = p0.lerp(p1, u) + Vector3(0, sin(u * PI) * 1.15, 0)
 		node.global_position = cur
