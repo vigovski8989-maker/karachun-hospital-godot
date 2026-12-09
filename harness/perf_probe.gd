@@ -11,6 +11,13 @@ extends SceneTree
 #   --nospread=1 (old lockstep: pose refresh / status bubble not phased by id), --nocadence=1 (no 15 Hz floor or
 #   screen-size pose step), --posestep=<n> (every puppet at pose step n, e.g. 3 with --nocadence): reports pose
 #   refreshes per frame (min / max / spread) for the stagger check
+#   --skate=1 (every puppet visible at full pose rate; stance-foot skate while walking: planar world speed of the
+#   lower ankle along the body's travel / body speed. 0 = planted, +0.2 = the clip is 20 % too slow for the body,
+#   negative = too fast. Per model+scale and per state/clip/speed; therapist models carry foot IK, listed apart)
+#   --nogait=1 (walk/jog clip speed from the per-branch constants, not from the body's real travel)
+#   --noidlephase=1 (standing idles start at phase 0, not at a phase from the id)
+#   --noblend=1 (one 0.25 s cross-fade for every pair of clips)
+#   With DBG_OVERLAP=1 in the environment world_view prints overlapping pairs (< 0.4 m) every 600 frames.
 #   --lodcheck=1 and --shot=<png> need a window (no --headless): LOD presence, character triangle share, screenshot.
 # Run with APPDATA pointed at a scratch folder; saves go to user://harness/ anyway.
 
@@ -37,6 +44,10 @@ func _setup() -> void:
 	CharPuppet.spread_by_id = not args.has("nospread")
 	game.view.pose_cadence = not args.has("nocadence")
 	game.view.pose_step_min = int(args.get("posestep", "1"))
+	if args.has("skate"): game.view.audit_all = true
+	CharPuppet.gait_match = not args.has("nogait")
+	CharPuppet.idle_phase_by_id = not args.has("noidlephase")
+	CharPuppet.blend_by_pair = not args.has("noblend")
 	game.snd_node.on = false
 	var seed_v := int(args.get("seed", "7"))
 	seed(seed_v)
@@ -64,8 +75,16 @@ func _setup() -> void:
 				break
 	ready = true
 
+var _not_ready := 0
 func _process(delta: float) -> bool:
-	if not ready or done: return false
+	if not ready and not done:
+		_not_ready += 1
+		if _not_ready > 3000:   # setup died (a script error): don't hang until the shell timeout
+			printerr("PROBE setup never finished")
+			done = true
+			quit(1)
+		return false
+	if done: return false
 	frame += 1
 	var dt := 1.0 / 60.0
 	var speed: int = maxi(1, int(game.sim.speed))
@@ -117,6 +136,7 @@ func _process(delta: float) -> bool:
 		rows.prims.append(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
 		rows.fps.append(Performance.get_monitor(Performance.TIME_FPS))
 		rows.poses.append(CharPuppet.pose_refreshes - poses0)
+		if args.has("skate"): _skate_sample(dt * pace)
 	if frame == warm + count:
 		var S: Dictionary = game.sim.S
 		print("PROBE lv=", S.lv, " day=", S.day, " speed=", game.sim.speed, " gfx=", game.gfx, " pats=", S.pats.size(),
@@ -143,6 +163,7 @@ func _process(delta: float) -> bool:
 		ps.sort()
 		print("  pose refreshes per frame: avg %.1f  min %d  max %d  spread %d  (spread_by_id=%s)" % [_avg(ps), ps[0], ps.back(), ps.back() - ps[0], CharPuppet.spread_by_id])
 		if args.has("advtest"): print("  ap.advance(0) over visible puppets avg %.2f ms" % (adv_sum / count))
+		if args.has("skate"): _skate_report()
 		done = true
 		_finish()
 	return false
@@ -357,6 +378,97 @@ func _finish() -> void:
 		root.get_texture().get_image().save_png(str(args.shot))
 		print("  shot saved ", args.shot)
 	quit()
+
+var _sk_prev := {}    # puppet instance id -> [position, left ankle, right ankle, frame, clip]
+var _sk := {}         # table -> group -> {r: [], spd: float, v: float, gv: float}
+func _skate_add(table: String, key: String, r: float, spd: float, v: float, gv := 0.0, fwd := 1.0) -> void:
+	if not _sk.has(table): _sk[table] = {}
+	var g: Dictionary = _sk[table].get(key, {"r": [], "spd": 0.0, "v": 0.0, "gv": 0.0, "fwd": 0.0})
+	g.r.append(r); g.spd += spd; g.v += v; g.gv += gv; g.fwd += fwd
+	_sk[table][key] = g
+
+func _skate_sample(gdt: float) -> void:
+	if gdt <= 0.0: return
+	for id in game.view.puppets:
+		var pp = game.view.puppets[id]
+		if not pp.visible or pp.skel == null: continue
+		var li: int = pp.skel.find_bone("foot_l")
+		var ri: int = pp.skel.find_bone("foot_r")
+		if li < 0 or ri < 0: continue
+		var gt: Transform3D = pp.skel.global_transform
+		var al: Vector3 = gt * pp.skel.get_bone_global_pose(li).origin
+		var ar: Vector3 = gt * pp.skel.get_bone_global_pose(ri).origin
+		var pos: Vector3 = pp.global_position
+		var iid: int = pp.get_instance_id()
+		var prev = _sk_prev.get(iid)
+		_sk_prev[iid] = [pos, al, ar, frame, pp.cur]
+		if prev == null or prev[3] != frame - 1 or prev[4] != pp.cur: continue
+		if pp.cur.begins_with("Idle") and pp.lie_k < .05 and pp._seat_w < .05:
+			# standing still: any planar travel of the body is a slide without steps (separation, nudges)
+			var sv := Vector2(pos.x - prev[0].x, pos.z - prev[0].z).length() / gdt
+			_idle_frames += 1
+			if sv > .05: _idle_slides.append(sv)
+			continue
+		if not (pp.cur.begins_with("Walk") or pp.cur.begins_with("Jog")): continue
+		var e = game.sim.staff_by_id(id) if pp.is_staff else game.sim.pat_by_id(id)
+		var st: String = str(e.get("state", "?")) if e is Dictionary else "?"
+		if e is Dictionary and e.get("vs") != null: st += "+seat"
+		if pp.vw_pos != null: st += "+duty"
+		var model: String = pp.model.scene_file_path.get_file().get_basename() if pp.model else "?"
+		var who := "%s x%.2f%s" % [model, pp.model.scale.x if pp.model else 1.0, " (foot IK)" if pp.footing else ""]
+		var bv := Vector2(pos.x - prev[0].x, pos.z - prev[0].z)
+		var v := bv.length() / gdt
+		var left_low: bool = al.y < ar.y
+		var a_now: Vector3 = al if left_low else ar
+		var a_prev: Vector3 = prev[1] if left_low else prev[2]
+		var fv := Vector2(a_now.x - a_prev.x, a_now.z - a_prev.z)
+		if v < 0.15:
+			# walking in place (turn on the spot, blocked step): the planted foot's own speed, m/s
+			_skate_add("in place: stance-foot speed m/s", "%s %s" % [st, pp.cur], fv.length() / gdt, pp.cur_speed, v)
+			continue
+		if (prev[1].y < prev[2].y) != left_low or absf(al.y - ar.y) < 0.02: continue
+		var r := fv.dot(bv.normalized()) / bv.length()
+		# buckets by body speed (not clip speed: gait matching changes the clip speed itself)
+		var sb := "v<.5" if v < .5 else ("v<1" if v < 1.0 else ("v<1.5" if v < 1.5 else "v>=1.5"))
+		_skate_add("by model", who, r, pp.cur_speed, v)
+		# travel along the facing: 1 = straight ahead, 0 = sideways, negative = backwards
+		var fwd := bv.normalized().dot(Vector2(sin(pp.rotation.y), cos(pp.rotation.y)))
+		_skate_add("by state", "%s %s %s%s" % [st, pp.cur, sb, " IK" if pp.footing else ""], r, pp.cur_speed, v, pp._gait_v, fwd)
+
+var _idle_frames := 0
+var _idle_slides := []
+func _skate_report() -> void:
+	var sl: Array = _idle_slides.duplicate()
+	sl.sort()
+	if not sl.is_empty():
+		var fast := 0
+		for v in sl: if v > .3: fast += 1
+		print("  idle slide: %d of %d standing frames move > 0.05 m/s (%.1f %%), > 0.3 m/s: %d; median %.2f  p90 %.2f  max %.2f m/s" % [sl.size(), _idle_frames, 100.0 * sl.size() / maxf(1, _idle_frames), fast, sl[sl.size() / 2], sl[int(sl.size() * .9)], sl.back()])
+	# idle phase twins: standing puppets in the same idle clip within 0.03 s of each other (lockstep idles)
+	var by_clip := {}
+	for id in game.view.puppets:
+		var pp = game.view.puppets[id]
+		if not pp.visible or not pp.cur.begins_with("Idle") or pp._seat_w > .05: continue
+		if not by_clip.has(pp.cur): by_clip[pp.cur] = []
+		by_clip[pp.cur].append(pp.ap.current_animation_position)
+	for c in by_clip:
+		var ph: Array = by_clip[c]
+		var twins := 0
+		for i in ph.size():
+			for j in ph.size():
+				if i != j and absf(ph[i] - ph[j]) < .03: twins += 1; break
+		print("  idle phase: %s %d standing, %d have a twin within 0.03 s" % [c, ph.size(), twins])
+	for table in _sk:
+		print("  skate ", table, ":")
+		var keys: Array = _sk[table].keys()
+		keys.sort_custom(func(a, b): return _sk[table][a].r.size() > _sk[table][b].r.size())
+		for k in keys:
+			var g: Dictionary = _sk[table][k]
+			var a: Array = g.r.duplicate()
+			if a.size() < 8: continue
+			a.sort()
+			var n := float(a.size())
+			print("    %-46s n %5d  median %+.2f  p25 %+.2f  p75 %+.2f  clip spd %.2f  body %.2f m/s  gait_v %.2f  fwd %+.2f" % [k, a.size(), a[a.size() / 2], a[int(n * .25)], a[int(n * .75)], g.spd / n, g.v / n, g.gv / n, g.fwd / n])
 
 var adv_sum := 0.0
 var made := 0

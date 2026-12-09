@@ -22,6 +22,16 @@ var frame_i = 0
 # id, so a crowd with the same step never does it all on one frame. false = old lockstep (A/B).
 static var spread_by_id := true
 static var pose_refreshes := 0   # running count, read by harness/perf_probe.gd
+# Walk and jog clips run at the speed the body really travels (all branches, not just the sim walk),
+# scaled by the model's size: a 0.93-scale patient has 7 % shorter strides. false = the old per-branch
+# constants (A/B in harness/perf_probe.gd --nogait=1).
+static var gait_match := true
+const JOG_SPEED := 2.6     # m/s of Jog_Fwd at scale 1 (not verified: its feet don't read as planted; Walk measured 0.98)
+# Frame-rate independent smoothing: the share of the remaining gap to close in gdt seconds of game time.
+# The old per-frame forms (minf(1, gdt * k + c)) turned faster at high frame rates and slower at 30 FPS;
+# each rate below reproduces the old factor at 60 FPS and x1 (gdt = 1/60 * 0.56).
+static func ease_k(gdt: float, rate: float) -> float:
+	return 1.0 - exp(-rate * maxf(gdt, 0.0))
 var props = {}
 var lie_t = 0.0
 var react_t = -1.0
@@ -432,8 +442,27 @@ func play(n: String, spd := 1.0, blend := 0.25) -> void:
 	n = anim_name(n)
 	cur_speed = spd
 	if n == cur: return
+	if blend > 0.0 and blend_by_pair: blend = blend_time(cur, n, blend)
 	cur = n
 	ap.play(n, blend, 1.0)
+	# Standing idles start at a phase of their own (golden-ratio spread over the id): puppets made on the
+	# same frame (a load, a burst of arrivals) would otherwise breathe and shift weight in lockstep.
+	if idle_phase_by_id and (eid is int or eid is float) and eid >= 0 and (n == "Idle" or n == "Idle_Loop" or n == "Idle_Talking"):
+		var length := ap.current_animation_length
+		if length > 0.0: ap.seek(fposmod(float(eid) * 0.618034, 1.0) * length, false)
+
+# Cross-fade per pair of clips instead of one 0.25 s for everything: a fall or a hit snaps in, sitting
+# down or getting up eases over longer, starting and stopping a walk is a little crisper (feet glide
+# between the two poses for as long as the blend lasts).
+static var blend_by_pair := true
+static var idle_phase_by_id := true
+static func blend_time(from: String, to: String, fallback: float) -> float:
+	if to.begins_with("Death") or to.begins_with("Hit_"): return 0.1   # recovering from one keeps the default
+	if from.begins_with("Sitting") or to.begins_with("Sitting"): return 0.3
+	var walk_from := from == "Walk" or from == "Jog_Fwd"
+	var walk_to := to == "Walk" or to == "Jog_Fwd"
+	if (walk_from and to.begins_with("Idle")) or (walk_to and from.begins_with("Idle")): return 0.18
+	return fallback
 
 func head_world() -> Vector3:
 	if skel and head_idx >= 0:
@@ -710,7 +739,7 @@ func _bed_side(sim, b) -> int:
 
 var _bed_path = []
 var _bed_path_vs = null
-func _bed_pose(sim, b, sp, L: float, cur: Vector3, view = null) -> Dictionary:
+func _bed_pose(sim, b, sp, L: float, cur: Vector3, view = null, gdt := 0.56 / 60.0) -> Dictionary:
 	# 0.9.4: walk to the bed side (near the middle), sit on the edge with the back to the mattress, then swing the legs in
 	# while lying back: yaw turns onto the bed's long axis, legs straighten (leg bones -> rest) in sync with the tilt.
 	var t = b.t
@@ -748,7 +777,7 @@ func _bed_pose(sim, b, sp, L: float, cur: Vector3, view = null) -> Dictionary:
 		o.anim = "Walk"; o.spd = 1.1
 		if a > .9:
 			o.anim = "Idle"
-			o.yaw = lerp_angle(rotation.y, yaw_out, .35)
+			o.yaw = lerp_angle(rotation.y, yaw_out, ease_k(gdt, 46.2))
 		elif Vector2(dv.x, dv.z).length() > .002: o.yaw = atan2(dv.x, dv.z)
 	elif L < .6:
 		var k = ease01((L - .4) / .2)
@@ -828,6 +857,9 @@ var talk_sit_w := 0.0
 var rush_vis = false
 static var _dbg_thru = OS.get_environment("DBG_THRU") != ""
 var vel = Vector3.ZERO
+var _gait_v := -1.0   # smoothed body travel speed while a walk or jog clip plays (-1 = not walking)
+var _vis_prev := Vector3.INF   # where the body was drawn the frame before last (see body_v in sync)
+var _tgt_travel_prev := 0.0     # the target's planar travel last frame, m
 var _prev_tgt = Vector3.INF
 var nav_pts = []
 var nav_goal = Vector2i(-9999, -9999)
@@ -1365,7 +1397,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var bk = str(b.t.get("k")) if b else ""
 			if b and (bk.begins_with("bed") or bk == "scanner") and _bed_side(sim, b) != 0:
 				# v43 bed: walk to the bed side, sit on the edge (back to the bed), swing in and lie down; reverse to get up
-				var r = _bed_pose(sim, b, sp, lk, tgt, view)
+				var r = _bed_pose(sim, b, sp, lk, tgt, view, gdt)
 				tgt = r.pos; yaw = r.yaw; anim = r.anim; spd = r.spd; want_lie = r.lie; lie_h = MATT_H.get(bk, .61)
 				_seat_w = r.w; _seat_h = lie_h - .05
 				lie_direct = true
@@ -1582,7 +1614,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var pv = view.puppets.get(p.id) if view else null
 			var pp = pv.position if pv else Vector3(float(p.x) + .5, 0, float(p.y) + .5)
 			var dpp = pp - tgt
-			if Vector2(dpp.x, dpp.z).length() > 0.15: yaw = lerp_angle(rotation.y, atan2(dpp.x, dpp.z), minf(1.0, gdt * 5.0 + 0.05))
+			if Vector2(dpp.x, dpp.z).length() > 0.15: yaw = lerp_angle(rotation.y, atan2(dpp.x, dpp.z), ease_k(gdt, 10.9))
 			match r.type:
 				"pharmacy":
 					anim = "Interact" if qq > .4 and qq < .86 else "Idle_Talking"
@@ -1619,7 +1651,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 							# face between the patient and the camera, so the face and the panel hand read from the default view
 							var dfp = stg2.pat - vw_pos
 							var ty2 = lerp_angle(atan2(dfp.x, dfp.z), PI / 4.0, 0.45)
-							yaw = lerp_angle(rotation.y, ty2, minf(1.0, gdt * 6.0 + 0.05))
+							yaw = lerp_angle(rotation.y, ty2, ease_k(gdt, 12.0))
 							if Vector3(stg2.panel.x, 0, stg2.panel.z).distance_to(vw_pos) < 1.0:
 								reach_world = stg2.panel
 								var lp = (Basis(Vector3.UP, yaw).inverse() * (stg2.panel - vw_pos))
@@ -1637,7 +1669,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 							if vw_goal != "pat": _vw_go_scanner(sim, view, vw_pos if vw_pos != null else tgt, r)
 							if vw_goal == "pat" and vw_arrived and vw_face != Vector3.INF:
 								var df = vw_face - (vw_pos if vw_pos != null else tgt)
-								yaw = lerp_angle(rotation.y, atan2(df.x, df.z), minf(1.0, gdt * 6.0 + 0.05))
+								yaw = lerp_angle(rotation.y, atan2(df.x, df.z), ease_k(gdt, 12.0))
 						elif vw_goal == "pat": _vw_go_home(sim, tgt, view)
 				"lab":
 					# 0.9.4: the nurse walks round the counter to the patient's right side, draws blood there, walks back
@@ -1650,7 +1682,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 							var hw = pv.hand_world("hand_r")
 							var dh = hw - tgt
 							if vw_pos != null: dh = hw - vw_pos
-							yaw = lerp_angle(rotation.y, atan2(dh.x, dh.z), minf(1.0, gdt * 6.0 + 0.05))
+							yaw = lerp_angle(rotation.y, atan2(dh.x, dh.z), ease_k(gdt, 12.0))
 							anim = "Interact"
 							show_tube = vw_arr_t > .5
 							reach_world = hw + Vector3(0, .06, 0)
@@ -1690,7 +1722,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 							# half-turned to the camera so face, hose and swelling head read from the default view
 							var dc = stg.c - stg.pat
 							var ty = lerp_angle(atan2(dc.x, dc.z), PI / 4.0, 0.72)
-							yaw = lerp_angle(rotation.y, ty, minf(1.0, gdt * 6.0 + 0.05))
+							yaw = lerp_angle(rotation.y, ty, ease_k(gdt, 12.0))
 					var on = q2 > .16 and q2 < .86
 					if mach and on: hose_to = mach
 					var u = clampf((q2 - .18) / .62, 0, 1)
@@ -1773,10 +1805,10 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		if greet_at != null:
 			anim = "Idle_Talking"
 			var dg = greet_at - tgt
-			if dg.length() > 0.2: yaw = lerp_angle(rotation.y, atan2(dg.x, dg.z), minf(1.0, gdt * 6.0))
+			if dg.length() > 0.2: yaw = lerp_angle(rotation.y, atan2(dg.x, dg.z), ease_k(gdt, 6.2))
 	# lie blend: rotate the whole model around X onto the mattress (no lie clip in UAL1); pelvis over bed centre
 	if lie_direct: lie_k = want_lie
-	else: lie_k = want_lie if absf(want_lie - lie_k) < 0.02 else lerpf(lie_k, want_lie, minf(1.0, gdt * 6.0 + 0.0001))
+	else: lie_k = want_lie if absf(want_lie - lie_k) < 0.02 else lerpf(lie_k, want_lie, ease_k(gdt, 6.2))
 	lie_direct = false
 	if not seated and not lab_sit: _seat_w = 0.0
 	# seat height (45.x legs()): lift/lower the body so the hips land on the real cushion height
@@ -1784,7 +1816,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if _seat_w > 0.001 and thigh_l >= 0:
 		var ty = (skel.get_bone_global_pose(thigh_l).origin.y + skel.get_bone_global_pose(thigh_r).origin.y) * 0.5 * model.scale.y
 		gy_want = clampf((_seat_h + .08 - ty) * _seat_w, -.3, .3)
-	_gy = lerpf(_gy, gy_want, minf(1.0, gdt * 12.0 + 0.0001))
+	_gy = lerpf(_gy, gy_want, ease_k(gdt, 12.7))
 	_lie_h = lie_h
 	if lie_k > 0.001:
 		model.rotation.x = -lie_k * PI / 2.0
@@ -1797,7 +1829,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	model.position.y += moon_stomp
 	# 0.9.7: people standing in the reception line face the desk
 	if not is_staff and vs == null and st == "queue" and not moving and e.get("wsp") != null and e.get("dir") != null:
-		yaw = lerp_angle(rotation.y, dir_yaw(e.dir), minf(1.0, gdt * 6.0 + 0.05))
+		yaw = lerp_angle(rotation.y, dir_yaw(e.dir), ease_k(gdt, 12.0))
 	var idle_in_line: bool = not is_staff and vs == null and st == "queue" and not moving and e.path.is_empty()
 	var wait_style := posmod(hash(eid + 379), 5) if idle_in_line else -1
 	var wait_cycle := fmod(float(sim.S.t) + float(eid % 23), 12.0 + maxf(0.0, wait_style))
@@ -1833,7 +1865,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		var mv = _vw_step(gdt, view)
 		if mv.length() > 0.0005:
 			anim = "Walk"; spd = 0.95
-			yaw = lerp_angle(rotation.y, atan2(mv.x, mv.z), minf(1.0, gdt * 10.0 + 0.1))
+			yaw = lerp_angle(rotation.y, atan2(mv.x, mv.z), ease_k(gdt, 23.0))
 			reach_w = 0.0; show_tube = false
 		elif vw_goal == "home":
 			# Resume regular navigation from the last safe point, not from the
@@ -1849,7 +1881,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		var hsh = (eid * 2654435761) % 1000
 		lw = Vector3((float(hsh % 10) / 9.0 - 0.5) * 0.7, 0, 0.5 + float(hsh / 10 % 10) / 9.0 * 1.6)
 		if absi(floori(tgt.x) - int(sim.S.ent.x)) == 2: lw.z = .25 # stop before the entrance planters
-	loose_off = loose_off.lerp(lw, minf(1.0, gdt * 1.5))
+	loose_off = loose_off.lerp(lw, ease_k(gdt, 1.5))
 	tgt += loose_off
 	if not want_mop and mop_face != Vector3.INF:
 		mop_face = Vector3.INF
@@ -1880,7 +1912,22 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		tgt = np
 	else:
 		nav_pos = null; nav_pts = []
-	if gdt > 0.0001: vel = vel.lerp((tgt - _prev_tgt) / gdt, minf(1.0, gdt * 8.0)) if _prev_tgt != Vector3.INF else Vector3.ZERO
+	if gdt > 0.0001: vel = vel.lerp((tgt - _prev_tgt) / gdt, ease_k(gdt, 8.3)) if _prev_tgt != Vector3.INF else Vector3.ZERO
+	# Body travel speed for the walk clip, m/s of game time; -1 = unknown (first pose, re-shown, a jump).
+	# This frame's target travel (no lag at a start or a stop) plus what world_view._separate added on
+	# top of the target last frame (sidesteps and their catch-up): `position` still holds where the
+	# body was drawn, and the target alone under-reads a body that is being pushed along.
+	var body_v := -1.0
+	if _prev_tgt != Vector3.INF and gdt > 0.0001:
+		var travel := Vector2(tgt.x - _prev_tgt.x, tgt.z - _prev_tgt.z).length()
+		var pushed := 0.0
+		if _vis_prev != Vector3.INF:
+			pushed = maxf(0.0, Vector2(position.x - _vis_prev.x, position.z - _vis_prev.z).length() - _tgt_travel_prev)
+		if travel + pushed < .35: body_v = (travel + pushed) / gdt
+		_tgt_travel_prev = travel
+		_vis_prev = position
+	else:
+		_vis_prev = Vector3.INF   # first pose or back from the pool: `position` is stale
 	var has_previous_pose: bool = _prev_tgt != Vector3.INF
 	_prev_tgt = tgt
 	position = tgt
@@ -1923,6 +1970,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if is_staff and not moving and not seated and st in ["work", "idle"] and float(e.get("_polish_until", 0.0)) > float(sim.S.t):
 		anim = "Interact"
 		spd = 0.92
+	# Tired staff and stooped patients step slower. With gait_match this holds only while stepping in
+	# place: a travelling body gets the clip speed of its real travel below (slower steps there = skating).
 	if anim.begins_with("Walk"):
 		if is_staff and float(e.get("fat", 0.0)) >= 68.0:
 			var fat_k: float = clampf((float(e.get("fat", 0.0)) - 68.0) / 30.0, 0.0, 1.0)
@@ -1930,6 +1979,16 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		elif not is_staff and stoop >= 0.12:
 			spd *= 0.85
 	if _dbg_anim and is_staff and st == "work" and frame_i % 20 == 0: print("DBGANIM ", e.type, " ", anim, " cur ", cur, " spd ", snappedf(spd, .01), " vw ", vw_goal, " ", vw_pts.size(), " sep ", sep_off)
+	if gait_match:
+		if anim == "Walk" or anim == "Jog_Fwd":
+			if body_v >= 0.0: _gait_v = body_v if _gait_v < 0.0 else lerpf(_gait_v, body_v, ease_k(gdt, 50.0))
+			# Below ~0.1 m/s it is a turn on the spot or a blocked step: keep the branch's own pace.
+			if _gait_v > .1:
+				var size_k: float = model.scale.x if model else 1.0
+				if anim == "Walk": spd = clampf(_gait_v / (WALK_SPEED * size_k), .35, 2.3)
+				else: spd = clampf(_gait_v / (JOG_SPEED * size_k), .5, 1.6)
+		else:
+			_gait_v = -1.0
 	play(anim, spd, .25 if has_previous_pose else 0.)
 	if carried_chart:
 		chart_rest = move_toward(chart_rest, 1. if cur in ["Idle", "Idle_Loop"] and not seated and not want_mop else 0., gdt * 3.)
@@ -2015,7 +2074,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if elder_cane and (seated or lab_sit or lie_k >= 0.05 or st in ["dead", "treat", "stretcher"]):
 		elder_cane.visible = false
 	# head scale (pump/inflate): applied after the animation pose
-	head_scale = lerpf(head_scale, hs_target, minf(1.0, gdt * 4.0 + 0.0001))
+	head_scale = lerpf(head_scale, hs_target, ease_k(gdt, 4.1))
 	if skel and head_idx >= 0 and absf(head_scale - 1.0) > 0.005:
 		var hk2 = head_k * head_scale
 		skel.set_bone_pose_scale(head_idx, Vector3(hk2 / shape.x, hk2, hk2 / shape.z))
