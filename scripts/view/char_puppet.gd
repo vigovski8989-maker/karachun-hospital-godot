@@ -18,6 +18,10 @@ var kind = ""
 var acc = 0.0
 var lod_every = 1
 var frame_i = 0
+# Periodic work (pose refresh of LOD'd puppets, status bubble, greeting scan) is phased by entity
+# id, so a crowd with the same step never does it all on one frame. false = old lockstep (A/B).
+static var spread_by_id := true
+static var pose_refreshes := 0   # running count, read by harness/perf_probe.gd
 var props = {}
 var lie_t = 0.0
 var react_t = -1.0
@@ -916,6 +920,14 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false) -> Vect
 	_nav_yaw = INF
 	_nav_turning = false
 	if gdt <= 0.0: return nav_pos
+	# Settled: already standing on the same target as last frame, with the clear line of sight to
+	# it checked against this nav table. The full pass would re-check it and pop the same
+	# one-point route, so go straight to its result.
+	if _nav_rest_ok and desired == _nav_rest and nav_pos == _nav_rest_pos and nav_pts.is_empty() and is_same(view.get("_tiles"), _nav_rest_tiles):
+		nav_goal = gt
+		nav_replan -= gdt
+		return nav_pos
+	_nav_rest_ok = false
 	var d: float = nav_pos.distance_to(desired)
 	var here := _tile_at(nav_pos)
 	nav_replan -= gdt
@@ -949,7 +961,14 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false) -> Vect
 		left -= stride
 		if dd <= stride: nav_pts.pop_front()
 	nav_pos.y = desired.y
+	var tiles = view.get("_tiles")
+	if tiles != null and nav_pts.is_empty() and not _nav_turning and nav_pos.distance_squared_to(desired) < 1e-8 and not view.nav_blocked(gt.x, gt.y) and _nav_los(view, nav_pos, desired, _tile_at(nav_pos)):
+		_nav_rest_ok = true; _nav_rest = desired; _nav_rest_pos = nav_pos; _nav_rest_tiles = tiles
 	return nav_pos
+var _nav_rest_ok := false
+var _nav_rest := Vector3.INF
+var _nav_rest_pos := Vector3.INF
+var _nav_rest_tiles = null
 
 func _tile_pts(sim, from: Vector3, gx: int, gy: int) -> Array:
 	var pth = sim.path(int(floor(from.x)), int(floor(from.z)), gx, gy)
@@ -1290,7 +1309,14 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	var wash_second_hand := Vector3.INF
 	rush_vis = e.get("rush") == true and st == "wc1"
 	var cam_zoom: float = float(view.cam.size) if (view != null and view.cam != null) else 24.0
-	_sync_thought(sim, e, cam_zoom)
+	# Status bubble at ~15 Hz, staggered by id; at once on a state change and when frames were
+	# skipped (first sight, re-shown from the pool, several syncs in one frame in tests).
+	var process_frame := Engine.get_process_frames()
+	var phase := int(eid) if spread_by_id else 0
+	if not spread_by_id or process_frame != _sync_frame + 1 or st != _thought_st or posmod(frame_i + phase, 4) == 0:
+		_thought_st = st
+		_sync_thought(sim, e, cam_zoom)
+	_sync_frame = process_frame
 	retch_t = maxf(0.0, retch_t - gdt)
 	reach_r = Vector3.INF; reach_world = Vector3.INF; reach_w = 0.0; reach_left = false; clip_w = 0.0
 	seated = vs != null
@@ -1738,7 +1764,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		anim = "Idle_Talking"
 	elif is_staff and not moving and kind in ["nurse", "doctor", "receptionist"]:
 		# friendly staff: turn to a patient passing close by and say hello
-		if frame_i % 12 == 0:
+		if posmod(frame_i + phase, 12) == 0:
 			greet_at = null
 			for q in sim.S.pats:
 				if q.state == "dead" or q.get("vs"): continue
@@ -1915,8 +1941,9 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	talk_sit_w = move_toward(talk_sit_w, 1.0 if is_sit_talk else 0.0, gdt * 4.5)
 	frame_i += 1
 	acc += gdt * cur_speed
-	var refresh_pose := not has_previous_pose or frame_i % lod_every == 0
+	var refresh_pose := not has_previous_pose or lod_every <= 1 or posmod(frame_i + phase, lod_every) == 0
 	if refresh_pose:
+		pose_refreshes += 1
 		ap.advance(acc)
 		acc = 0.0
 		if not rot_saved.is_empty() or not cue.is_empty() or stoop != 0.0 or shape != Vector3.ONE or head_k != 1.0 or retch_t > 0.0:
@@ -1992,7 +2019,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if skel and head_idx >= 0 and absf(head_scale - 1.0) > 0.005:
 		var hk2 = head_k * head_scale
 		skel.set_bone_pose_scale(head_idx, Vector3(hk2 / shape.x, hk2, hk2 / shape.z))
-	if cue.has("story_time") and frame_i % lod_every == 0: DisCue.StorySymptoms.after_pose(self)
+	if cue.has("story_time") and refresh_pose: DisCue.StorySymptoms.after_pose(self)
 	if badge: badge_tick(st != "dead", cam_zoom)
 	var show_cap = bubble_only if (bubble_only and st != "dead") else (speech if st not in ["enter", "treat", "dead", "escort", "crisis"] else null)
 	_sync_break_caption(null if st == "tryst" else show_cap, cam_zoom)
@@ -2040,7 +2067,8 @@ func _sync_break_caption(line, zoom := 24.0) -> void:
 		break_caption.modulate = Color("#fff2d1")
 		add_child(break_caption)
 	break_caption.visible = true
-	break_caption.text = str(line)
+	var caption := str(line)
+	if break_caption.text != caption: break_caption.text = caption
 	break_caption.global_position = head_world() + Vector3(0, .52, 0)
 
 var elder_cane: Node3D = null
@@ -2431,6 +2459,8 @@ func _sitting_clip(sim, actor: Dictionary, view) -> String:
 # 1.0.0 + 2.1.0 P3.3: crisp procedural status bubbles for patients & staff with zoom LOD decluttering
 var th_bubble: Sprite3D = null
 var th_key := ""
+var _thought_st := ""
+var _sync_frame := -2
 func _sync_thought(sim, e, zoom := 24.0) -> void:
 	var info: Dictionary = StatusBubbles.resolve(sim, e, is_staff)
 	var k: String = str(info.get("key", ""))
@@ -2453,5 +2483,6 @@ func _sync_thought(sim, e, zoom := 24.0) -> void:
 	if k != th_key:
 		th_key = k
 		th_bubble.texture = StatusBubbles.icon(k)
-	th_bubble.pixel_size = clampf(0.0046 + maxf(0.0, zoom - 20.0) * 0.00018, 0.0046, 0.0072)
+	var px := clampf(0.0046 + maxf(0.0, zoom - 20.0) * 0.00018, 0.0046, 0.0072)
+	if th_bubble.pixel_size != px: th_bubble.pixel_size = px   # each set rebuilds the quad
 	th_bubble.visible = th_bubble.texture != null

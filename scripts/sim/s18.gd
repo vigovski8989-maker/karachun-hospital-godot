@@ -12,7 +12,11 @@ func patFactors(p, c: float) -> Dictionary:
 	var pos: int = maxi(0, r.queue.find(p.id)) if r else 0
 	var q = 1 + minf(0.6, maxf(0, pos - 3) * 0.06)
 	var t = 1 + minf(0.5, gnum(p, "wt", 0.0) / 300.0)
-	var soda = 0.85 if S.items.any(func(i): return i.type == "soda" and absf(i.x - p.x) + absf(i.y - p.y) <= 5) else 1.0
+	var soda = 1.0
+	for i in S.items:   # a plain loop: Array.any() with a lambda costs a Callable call per item
+		if i.type == "soda" and absf(i.x - p.x) + absf(i.y - p.y) <= 5:
+			soda = 0.85
+			break
 	if S.v18.get("rd") != S.day:
 		S.v18.rd = S.day
 		S.v18.rk = myRank()

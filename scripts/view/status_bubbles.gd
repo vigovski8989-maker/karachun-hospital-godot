@@ -15,12 +15,16 @@ const EXISTING_THOUGHT_ICONS := {
 static var _cache: Dictionary = {}
 
 
+# Shared read-only answers: every visible puppet asks three times a frame.
+const _VIS_NEAR := {"status": true, "badge": true, "caption": true}
+const _VIS_MID_URGENT := {"status": true, "badge": false, "caption": false}
+const _VIS_OFF := {"status": false, "badge": false, "caption": false}
 static func zoom_visibility(zoom: float, urgent: bool) -> Dictionary:
 	if zoom <= ZOOM_WORK_MAX:
-		return {"status": true, "badge": true, "caption": true}
+		return _VIS_NEAR
 	if zoom <= ZOOM_MID_MAX:
-		return {"status": urgent, "badge": false, "caption": false}
-	return {"status": false, "badge": false, "caption": false}
+		return _VIS_MID_URGENT if urgent else _VIS_OFF
+	return _VIS_OFF
 
 
 static func resolve(sim, e: Dictionary, is_staff: bool) -> Dictionary:

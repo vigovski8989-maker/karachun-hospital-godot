@@ -8,6 +8,9 @@ extends SceneTree
 #   --seed=<n> (default 7; frame timing still makes runs differ slightly)
 #   --pan=1 (camera sweeps left-right across the map: max frame / frames over 33 ms; puppet churn)
 #   --nobake=1 (props unbaked), --noproxy=1 (hide static shadow proxies before --shot), --dcsplit=1 (draw calls per group)
+#   --nospread=1 (old lockstep: pose refresh / status bubble not phased by id), --nocadence=1 (no 15 Hz floor or
+#   screen-size pose step), --posestep=<n> (every puppet at pose step n, e.g. 3 with --nocadence): reports pose
+#   refreshes per frame (min / max / spread) for the stagger check
 #   --lodcheck=1 and --shot=<png> need a window (no --headless): LOD presence, character triangle share, screenshot.
 # Run with APPDATA pointed at a scratch folder; saves go to user://harness/ anyway.
 
@@ -16,7 +19,7 @@ var args := {}
 var frame := 0
 var warm := 150
 var count := 600
-var rows := {"sim": [], "view": [], "hud": [], "total": [], "draw": [], "objs": [], "prims": [], "fps": []}
+var rows := {"sim": [], "view": [], "hud": [], "total": [], "draw": [], "objs": [], "prims": [], "fps": [], "poses": []}
 
 func _initialize() -> void:
 	for a in OS.get_cmdline_user_args():
@@ -31,6 +34,9 @@ func _setup() -> void:
 	game = load("res://scenes/main.tscn").instantiate()
 	root.add_child(game)
 	game.set_process(false)
+	CharPuppet.spread_by_id = not args.has("nospread")
+	game.view.pose_cadence = not args.has("nocadence")
+	game.view.pose_step_min = int(args.get("posestep", "1"))
 	game.snd_node.on = false
 	var seed_v := int(args.get("seed", "7"))
 	seed(seed_v)
@@ -70,6 +76,7 @@ func _process(delta: float) -> bool:
 		var k := absf(fposmod(u, 2.0) - 1.0)
 		game.cam.focus = Vector3(lerpf(4.0, float(S.w) - 4.0, k), 0.0, float(S.h) * 0.5)
 		game.cam.apply()
+	var poses0: int = CharPuppet.pose_refreshes
 	var t0 := Time.get_ticks_usec()
 	game.sim.step(dt * pace / float(speed))
 	var t1 := Time.get_ticks_usec()
@@ -109,6 +116,7 @@ func _process(delta: float) -> bool:
 		rows.objs.append(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME))
 		rows.prims.append(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
 		rows.fps.append(Performance.get_monitor(Performance.TIME_FPS))
+		rows.poses.append(CharPuppet.pose_refreshes - poses0)
 	if frame == warm + count:
 		var S: Dictionary = game.sim.S
 		print("PROBE lv=", S.lv, " day=", S.day, " speed=", game.sim.speed, " gfx=", game.gfx, " pats=", S.pats.size(),
@@ -131,6 +139,9 @@ func _process(delta: float) -> bool:
 				vis += 1
 				lods[pp.lod_every] = lods.get(pp.lod_every, 0) + 1
 		print("  cam.size=", game.cam.size, " visible=", vis, " lod=", lods)
+		var ps: Array = rows.poses.duplicate()
+		ps.sort()
+		print("  pose refreshes per frame: avg %.1f  min %d  max %d  spread %d  (spread_by_id=%s)" % [_avg(ps), ps[0], ps.back(), ps.back() - ps[0], CharPuppet.spread_by_id])
 		if args.has("advtest"): print("  ap.advance(0) over visible puppets avg %.2f ms" % (adv_sum / count))
 		done = true
 		_finish()

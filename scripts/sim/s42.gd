@@ -30,7 +30,7 @@ func v42FreeNear(x, y, r) -> Variant:
 
 func v42OwnFree(s) -> Variant:
 	for r in S.rooms:
-		if D.rooms.has(r.type) and can_work_post(s, r) and r.staff == null and not (r.type == "research" and resDone()): return r
+		if r.staff == null and D.rooms.has(r.type) and can_work_post(s, r) and not (r.type == "research" and resDone()): return r
 	return null
 
 # wrap 1 (innermost of v42): staff left standing "in the sofa" walk to a free tile

@@ -383,6 +383,7 @@ func set_gfx(q: String, persist := true) -> void:
 	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas, true)
 	view.set_interior_light_budget(interior_lamps)
 	view.distant_animation_step = GFX_ANIM_STEP[q]
+	view.cpu_relief = false
 	if persist:
 		gfx_user = true
 		_save_settings()
@@ -475,6 +476,7 @@ func _process(delta: float) -> void:
 		var next_quality: String = adaptive_quality.sample(delta, gfx, _default_graphics(), _frame_cpu_ms(), _frame_gpu_ms())
 		if next_quality != gfx: set_gfx(next_quality, false)
 		view.distant_animation_step = CPU_RELIEF_ANIM_STEP if adaptive_quality.cpu_bound else GFX_ANIM_STEP[gfx]
+		view.cpu_relief = adaptive_quality.cpu_bound
 	if autosave_t > 60:
 		autosave_t = 0
 		if in_game: save_game(true)

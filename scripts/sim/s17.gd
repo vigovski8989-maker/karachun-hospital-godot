@@ -70,11 +70,15 @@ func updStaff(s, dt: float) -> void:
 	if s.state == "read":
 		v17Read(s, dt); return
 	if s.state == "idle" and s.room == null and not s.get("vs") and s.type != "handyman":
-		var own = S.rooms.any(func(r): return can_work_post(s, r) and r.staff == null and not (r.type == "research" and resDone()))
+		var own := false
+		for r in S.rooms:   # plain loop: this runs for every idle worker every frame
+			if r.staff == null and can_work_post(s, r) and not (r.type == "research" and resDone()):
+				own = true
+				break
 		if not own:
 			var cov = null
 			for r in S.rooms:
-				if can_work_post(s, r) and r.staff != null and r.busy == null:
+				if r.staff != null and r.busy == null and can_work_post(s, r):
 					var o = staff_by_id(r.staff)
 					if o and o.get("cover") and o.state == "work" and o.type != s.type:
 						cov = r; break

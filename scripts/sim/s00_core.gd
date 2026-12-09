@@ -40,20 +40,49 @@ func L() -> Dictionary: return D.levels[S.lv]
 func gnum(o, k: String, def = 0) -> Variant:
 	if o is Dictionary and o.has(k) and o[k] != null: return o[k]
 	return def
+# id → array-index hints. Every hit is re-checked against the live array, so a stale hint
+# (an entity added, removed or reordered, or a whole new S after a load) only costs the old
+# linear scan. Ids come from S.nid and are unique, so the checked hint is the first match.
+var _room_ix := {}
+var _staff_ix := {}
+var _pat_ix := {}
 func room_by_id(id) -> Variant:
 	if id == null: return null
-	for r in S.rooms:
-		if r.id == id: return r
+	var a: Array = S.rooms
+	var numeric := typeof(id) == TYPE_INT or typeof(id) == TYPE_FLOAT
+	if numeric:
+		var i: int = _room_ix.get(int(id), -1)
+		if i >= 0 and i < a.size() and a[i].id == id: return a[i]
+	for j in a.size():
+		if a[j].id == id:
+			if numeric: _room_ix[int(id)] = j
+			return a[j]
 	return null
 func staff_by_id(id) -> Variant:
 	if id == null: return null
-	for s in S.staff:
-		if s.id == id: return s
+	var a: Array = S.staff
+	var numeric := typeof(id) == TYPE_INT or typeof(id) == TYPE_FLOAT
+	if numeric:
+		var i: int = _staff_ix.get(int(id), -1)
+		if i >= 0 and i < a.size() and a[i].id == id: return a[i]
+	for j in a.size():
+		if a[j].id == id:
+			if numeric: _staff_ix[int(id)] = j
+			return a[j]
 	return null
 func pat_by_id(id) -> Variant:
 	if id == null: return null
-	for p in S.pats:
-		if p.id == id: return p
+	var a: Array = S.pats
+	var numeric := typeof(id) == TYPE_INT or typeof(id) == TYPE_FLOAT
+	if numeric:
+		var i: int = _pat_ix.get(int(id), -1)
+		if i >= 0 and i < a.size() and a[i].id == id: return a[i]
+	for j in a.size():
+		if a[j].id == id:
+			if numeric:
+				if _pat_ix.size() > 4096: _pat_ix.clear()
+				_pat_ix[int(id)] = j
+			return a[j]
 	return null
 func rooms_of(t: String) -> Array:
 	var o = []
@@ -899,7 +928,7 @@ func updStaff(s, dt: float) -> void:
 		"idle":
 			var cand = []
 			for q in S.rooms:
-				if can_work_post(s, q) and q.staff == null and not (q.type == "research" and resDone()): cand.append(q)
+				if q.staff == null and can_work_post(s, q) and not (q.type == "research" and resDone()): cand.append(q)
 			if cand.size():
 				cand.sort_custom(func(a, b): return hyp(a.x - s.x, a.y - s.y) < hyp(b.x - s.x, b.y - s.y))
 				for post in cand:

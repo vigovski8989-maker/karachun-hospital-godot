@@ -316,6 +316,28 @@ var _tiles_n = -1
 var _nav_grid: AStarGrid2D
 # 0.9.9: tiles a body may not stand in or cross (walls, holes, solid furniture, chairs). Seats are entered via vs.
 func nav_blocked(x: int, y: int) -> bool:
+	# Memoised per tile: the raw test walks every room (sim.roomAt) and puppets ask it dozens of
+	# times a frame (line-of-sight rays, separation). The memo lives exactly as long as the
+	# item table: a new _tiles dictionary (sig change, room/item count change, a load) drops it.
+	# The apron rows below the map read S.ent and stay live.
+	var w: int = sim.S.w
+	var h: int = sim.S.h
+	if x < 0 or y < 0 or x >= w or y >= h: return _nav_blocked_raw(x, y)
+	item_at_tile(x, y)   # rebuilds _tiles first if the room/item counts moved
+	if not is_same(_blocked_src, _tiles) or _blocked.size() != w * h:
+		_blocked_src = _tiles
+		_blocked = PackedByteArray()
+		_blocked.resize(w * h)   # zero = not asked yet
+	var i := y * w + x
+	var c: int = _blocked[i]
+	if c != 0: return c == 2
+	var b := _nav_blocked_raw(x, y)
+	_blocked[i] = 2 if b else 1
+	return b
+
+var _blocked := PackedByteArray()   # per tile: 0 unknown, 1 free, 2 blocked
+var _blocked_src = null             # the _tiles dictionary the memo belongs to
+func _nav_blocked_raw(x: int, y: int) -> bool:
 	# The 3D reception overflow group can stand on the apron just outside the map.
 	if y >= sim.S.h and y < sim.S.h + 2 and x >= 0 and x < sim.S.w:
 		var from_entry := absi(x - int(sim.S.ent.x))
@@ -936,6 +958,7 @@ func _sync_chars(gdt: float) -> void:
 		else:
 			half_view = Vector2(aspect, 1.0) * (zoom * .5 * perspective_pad)
 	_scale_labels(zoom)
+	_update_pose_cadence(zoom, vs)
 	for e in sim.S.pats:
 		_sync_one(e, false, gdt, seen, focus, zoom, camera_space, half_view)
 	for e in sim.S.staff:
@@ -1067,6 +1090,30 @@ func _free_push(pos: Vector3, off: Vector3) -> Vector3:
 
 var audit_all = false   # debug audit: every puppet visible + full-rate animation
 var distant_animation_step := 3
+var cpu_relief := false   # adaptive quality is CPU-bound: the coarse distant step may go below the floor
+# Pose refresh cadence (in frames), from the target frame rate (Engine.max_fps; 60 where uncapped).
+# Not the measured one: a slow device would then get shorter steps, i.e. more work per frame.
+#  _pose_floor_step  keeps every pose at 15 Hz or more (60 FPS: every 4th frame, 30 FPS: every 2nd);
+#  _pose_size_step   lets small characters refresh less often: between two pose refreshes the body
+#                    still moves every frame, and a walk (1.5 m/s) may drift at most ~0.5 px (viewport
+#                    pixels, 540 wide in portrait) against the held pose. Phone default zoom 22: every
+#                    frame; zoom 31: every 2nd; zoom 60: every 3rd (at 60 FPS).
+var _pose_floor_step := 4
+var _pose_size_step := 1
+var pose_cadence := true   # false = the old distance-only steps (A/B in harness/perf_probe.gd)
+var pose_step_min := 1      # probe knob: every puppet refreshes its pose at most every N frames
+func _update_pose_cadence(zoom: float, view_px: Vector2) -> void:
+	if not pose_cadence:
+		_pose_floor_step = 1 << 20; _pose_size_step = 1
+		return
+	var fps := float(Engine.max_fps) if Engine.max_fps > 0 else 60.0
+	fps = clampf(fps, 15.0, 240.0)
+	_pose_floor_step = maxi(1, int(fps / 15.0))
+	var px_per_m := 0.0
+	if cam and view_px.x > 0.0 and view_px.y > 0.0:
+		px_per_m = (view_px.x if cam.keep_aspect == Camera3D.KEEP_WIDTH else view_px.y) / maxf(zoom, 0.01)
+	# drift per frame = 1.5 / fps m = 1.5 * px_per_m / fps px; allow (step - 1) frames of it within 0.5 px
+	_pose_size_step = 1 + int(fps / (3.0 * px_per_m)) if px_per_m > 0.0 else 1
 var _lab_zoom = -1.0
 func _scale_labels(zoom: float) -> void:
 	# room names keep a readable, constant on-screen size (portrait: zoom = visible width in metres)
@@ -1142,12 +1189,17 @@ func _sync_one(e: Dictionary, staff: bool, gdt: float, seen: Dictionary, focus: 
 		p._prev_tgt = Vector3.INF
 	var d := Vector2(position_on_map.x - focus.x, position_on_map.z - focus.z).length()
 	p.visible = true
-	if audit_all or d < zoom * .62:
+	if audit_all:
 		p.lod_every = 1
-	elif d < zoom * .91 or (distant_animation_step == 3 and puppets.size() <= 22):
-		p.lod_every = 2
 	else:
-		p.lod_every = distant_animation_step
+		if d < zoom * .62:
+			p.lod_every = 1
+		elif d < zoom * .91 or (distant_animation_step == 3 and puppets.size() <= 22):
+			p.lod_every = 2
+		else:
+			p.lod_every = distant_animation_step
+		p.lod_every = maxi(p.lod_every, maxi(_pose_size_step, pose_step_min))
+		if not cpu_relief: p.lod_every = mini(p.lod_every, _pose_floor_step)
 	# Camera culling and new entities still work on pause; existing poses,
 	# route progress and separation offsets do not advance.
 	if gdt > 0.0 or new_puppet or pooled:
