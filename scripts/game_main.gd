@@ -12,6 +12,8 @@ var prog_file := "user://progress.json"
 var settings_file := "user://settings.json"
 
 var sim: Sim
+var sim_clock := SimClock.new()   # per frame by default; SimClock.fixed = whole 0.05 s updates (setting "sim_fixed")
+var sim_fixed := false   # the player's setting; --fixedstep turns SimClock.fixed on for one launch without saving it
 var view: WorldView
 var cam: IsoCam
 var hud: Hud
@@ -413,7 +415,7 @@ func _bone_report() -> void:
 			var dev = maxf(maxf(absf(sc.x - 1.0), absf(sc.y - 1.0)), absf(sc.z - 1.0))
 			if dev > worst and not sk.get_bone_name(bi) in ["head", "spine_03"]: worst = dev; wname = "%s/%s %s dis=%s" % [p.kind, sk.get_bone_name(bi), sc, p.dis_k]
 			if o.length() > far: far = o.length(); fname = "%s/%s dis=%s" % [p.kind, sk.get_bone_name(bi), p.dis_k]
-	print("BONES puppets ", n, " nan ", nan, " worst_scale_dev ", snappedf(worst, 0.0001), " ", wname, " farthest ", snappedf(far, 0.01), " ", fname)
+	print("BONES puppets ", n, " nan ", nan, " worst_scale_dev ", snappedf(worst, 0.0001), " ", wname, " farthest ", snappedf(far, 0.01), " ", fname, " simclock fixed=", SimClock.fixed, " updates=", sim_clock.updates, " t=", snappedf(float(sim.S.get("t", 0.0)), 0.01))
 
 func _process(delta: float) -> void:
 	# debug-only (screenshots): every 1.5 s a waiting patient in the hall drops litter / is sick next to themselves
@@ -454,8 +456,7 @@ func _process(delta: float) -> void:
 		if ap_frame % 30 == 0: ap.tick()
 	var target_pace := GAME_PACE * float(sim.speed)
 	_running_pace = move_toward(_running_pace, target_pace, dt * 1.8) if target_pace > 0.0 else 0.0
-	var sim_delta: float = dt * _running_pace / maxf(1.0, float(sim.speed))
-	sim.step(sim_delta)
+	sim_clock.advance(sim, dt * _running_pace)
 	_events()
 	if in_game and not auto_play and not boot_check and shot_path == "" and ghost == null and item_mode == null and claw_id < 0:
 		hud.try_room_guide()
@@ -468,7 +469,9 @@ func _process(delta: float) -> void:
 	if sun and sun.shadow_enabled and cam and dbg_sh.is_empty():
 		var shadow_reach := maxf(68.0, cam.cam_dist + cam.zoom * 1.55)
 		sun.directional_shadow_max_distance = minf(shadow_reach, 86.0) if OS.has_feature("mobile") else shadow_reach
+	sim_clock.view_begin(sim)
 	view.sync(gdt)
+	sim_clock.view_end()
 	_sync_ghost()
 	hud.tick(dt)
 	autosave_t += dt
@@ -1167,6 +1170,8 @@ func _load_settings() -> void:
 	sfx_vol = clampf(float(st.get("sfx_vol", 0.85)), 0.0, 1.0)
 	day_night_on = bool(st.get("day_night", true))
 	battery_saver = bool(st.get("battery_saver", false))
+	sim_fixed = bool(st.get("sim_fixed", false))
+	SimClock.fixed = sim_fixed or OS.get_cmdline_user_args().has("--fixedstep")
 	active_slot = clampi(int(st.get("slot", 0)), 0, 2)
 	var saved_scale := int(st.get("interface_scale", 100))
 	interface_scale = saved_scale if saved_scale in [90, 100, 110] else 100
@@ -1180,6 +1185,7 @@ func _save_settings() -> void:
 	st.sfx_vol = sfx_vol
 	st.day_night = day_night_on
 	st.battery_saver = battery_saver
+	st.sim_fixed = sim_fixed
 	st.slot = active_slot
 	st.interface_scale = interface_scale
 	if gfx_user: st.gfx = gfx
@@ -1232,6 +1238,11 @@ func apply_frame_cap() -> void:
 func set_battery_saver(on: bool) -> void:
 	battery_saver = on
 	apply_frame_cap()
+	_save_settings()
+
+func set_sim_fixed(on: bool) -> void:
+	sim_fixed = on
+	SimClock.fixed = on
 	_save_settings()
 
 func toggle_day_night() -> void:

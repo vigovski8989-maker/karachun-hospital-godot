@@ -2295,6 +2295,9 @@ func _menu_settings() -> void:
 	row("Частота кадров", [btn("60 кадров", func(): game.set_battery_saver(false); show_menu(), "" if game.battery_saver else "on"),
 		btn("30 · экономия", func(): game.set_battery_saver(true); show_menu(), "on" if game.battery_saver else "")],
 		"30 кадров в секунду бережёт батарею и меньше греет телефон.")
+	row("Расчёт мира", [btn("Каждый кадр", func(): game.set_sim_fixed(false); show_menu(), "" if SimClock.fixed else "on"),
+		btn("Ровный шаг · тест", func(): game.set_sim_fixed(true); show_menu(), "on" if SimClock.fixed else "")],
+		"Тестовый режим: мир считается реже, ровными шагами, а движения между ними дорисовываются. Меньше нагрузка на процессор; ход партии может немного отличаться.")
 	row("День и ночь", [btn("Живой свет" if game.day_night_on else "Только день", func(): game.toggle_day_night(); show_menu(), "on" if game.day_night_on else "")], "Настройка света. Состав ночной смены задаётся в разделе «Персонал».")
 	if game and game.view:
 		var hm_cur: String = game.view.heatmap_mode

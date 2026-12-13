@@ -17,6 +17,12 @@ extends SceneTree
 #   --nogait=1 (walk/jog clip speed from the per-branch constants, not from the body's real travel)
 #   --noidlephase=1 (standing idles start at phase 0, not at a phase from the id)
 #   --noblend=1 (one 0.25 s cross-fade for every pair of clips)
+#   --fixed=1 (SimClock.fixed: whole 0.05 s sim updates, view interpolated between them), --nointerp=1 (fixed without
+#   the interpolation), --stepscan=1 (per-frame motion of puppets (body, yaw, right hand) and ambulance nodes: jitter
+#   = sum |change of per-frame motion| / sum |motion|, and motion on frames with a sim update / without one),
+#   --stepscan=2 (also every other Node3D under the view, grouped by its top node and name; groups that move more on
+#   frames with an update are the ones still stepped)
+#   --ambulance=1 (books an ambulance just before the measured frames), --md5=1 (md5 of the sim state at the end: interpolation must not leak into it)
 #   With DBG_OVERLAP=1 in the environment world_view prints overlapping pairs (< 0.4 m) every 600 frames.
 #   --lodcheck=1 and --shot=<png> need a window (no --headless): LOD presence, character triangle share, screenshot.
 # Run with APPDATA pointed at a scratch folder; saves go to user://harness/ anyway.
@@ -48,6 +54,8 @@ func _setup() -> void:
 	CharPuppet.gait_match = not args.has("nogait")
 	CharPuppet.idle_phase_by_id = not args.has("noidlephase")
 	CharPuppet.blend_by_pair = not args.has("noblend")
+	SimClock.fixed = args.has("fixed")
+	SimClock.interpolate = not args.has("nointerp")
 	game.snd_node.on = false
 	var seed_v := int(args.get("seed", "7"))
 	seed(seed_v)
@@ -95,13 +103,16 @@ func _process(delta: float) -> bool:
 		var k := absf(fposmod(u, 2.0) - 1.0)
 		game.cam.focus = Vector3(lerpf(4.0, float(S.w) - 4.0, k), 0.0, float(S.h) * 0.5)
 		game.cam.apply()
+	if args.has("ambulance") and frame == warm - 30: Sim.Expansion.book_ambulance(game.sim)   # its drive in falls inside the measured frames
 	var poses0: int = CharPuppet.pose_refreshes
 	var t0 := Time.get_ticks_usec()
-	game.sim.step(dt * pace / float(speed))
+	var nupd: int = game.sim_clock.advance(game.sim, dt * pace)
 	var t1 := Time.get_ticks_usec()
 	game._events()
+	game.sim_clock.view_begin(game.sim)
 	if args.has("parts"): _view_parts(dt * pace)
 	else: game.view.sync(dt * pace)
+	game.sim_clock.view_end()
 	var t2 := Time.get_ticks_usec()
 	game.hud.tick(dt)
 	var t3 := Time.get_ticks_usec()
@@ -128,6 +139,9 @@ func _process(delta: float) -> bool:
 		_known = cur
 		if frame == warm + 1: made = 0
 		rows.sim.append((t1 - t0) / 1000.0)
+		if nupd > 0: tick_sim.append((t1 - t0) / 1000.0)
+		upd_n += nupd
+		if args.has("stepscan"): _step_sample(nupd > 0)
 		rows.view.append((t2 - t1) / 1000.0)
 		rows.hud.append((t3 - t2) / 1000.0)
 		rows.total.append((t3 - t0) / 1000.0)
@@ -143,9 +157,17 @@ func _process(delta: float) -> bool:
 			" staff=", S.staff.size(), " rooms=", S.rooms.size(), " items=", S.items.size(), " puppets=", game.view.puppets.size(),
 			" nodes=", get_node_count())
 		var over := 0
-		for v in rows.total: if v > 33.0: over += 1
+		var over16 := 0
+		for v in rows.total:
+			if v > 33.0: over += 1
+			if v > 16.7: over16 += 1
 		for sf in slow_frames.slice(0, 8): print("  slow frame: ", sf)
-		print("  frames over 33 ms: ", over, " of ", rows.total.size(), "   puppets created: ", made, "  freed: ", freed)
+		print("  frames over 33 ms: ", over, "  over 16.7 ms: ", over16, " of ", rows.total.size(), "   puppets created: ", made, "  freed: ", freed)
+		var ts: Array = tick_sim.duplicate()
+		ts.sort()
+		if not ts.is_empty(): print("  sim updates: %d in %d frames (fixed=%s interp=%s); sim on frames with an update avg %.2f ms  p95 %.2f  max %.2f" % [upd_n, count, SimClock.fixed, SimClock.interpolate, _avg(ts), ts[int(ts.size() * .95)], ts.back()])
+		if args.has("stepscan"): _step_report()
+		if args.has("md5"): print("  STATE md5=", (JSON.stringify(game.sim.S, "", true, true) + "|" + str(game.sim.msgs.size())).md5_text(), " t=", game.sim.S.t)
 		for k in ["sim", "view", "hud", "total"]:
 			var a: Array = rows[k].duplicate()
 			a.sort()
@@ -167,6 +189,95 @@ func _process(delta: float) -> bool:
 		done = true
 		_finish()
 	return false
+
+var tick_sim := []
+var upd_n := 0
+# --stepscan: per tracked value the last position and last per-frame motion; per class the sums
+var _ss_last := {}
+var _ss := {}
+var _ss_nodes := {}   # --stepnodes=<text>: per node motion on frames with / without an update, for classes containing text
+func _ss_track(cls: String, key, p: Vector3, tick: bool, seen: Dictionary) -> void:
+	seen[key] = true
+	var last = _ss_last.get(key)
+	if last == null:
+		_ss_last[key] = [p, null]
+		return
+	var d: Vector3 = p - last[0]
+	if args.has("stepnodes") and cls.contains(str(args.stepnodes)) and key is int and d.length() < 2.0:
+		var nd: Array = _ss_nodes.get(key, [0.0, 0.0, cls])
+		nd[0 if tick else 1] += d.length()
+		_ss_nodes[key] = nd
+	var c: Dictionary = _ss.get(cls, {})
+	if c.is_empty():
+		c = {"mot": 0.0, "jerk": 0.0, "mt": 0.0, "nt": 0, "mn": 0.0, "nn": 0}
+		_ss[cls] = c
+	if d.length() < 2.0:   # a teleport (seat, pool) is not motion
+		c.mot += d.length()
+		if last[1] != null: c.jerk += (d - last[1]).length()
+		if tick:
+			c.mt += d.length(); c.nt += 1
+		else:
+			c.mn += d.length(); c.nn += 1
+	_ss_last[key] = [p, d]
+
+func _step_sample(tick: bool) -> void:
+	var seen := {}
+	for id in game.view.puppets:
+		var pp = game.view.puppets[id]
+		if not pp.visible: continue
+		_ss_track("puppet body", str(id, "b"), pp.global_position, tick, seen)
+		_ss_track("puppet yaw (x1 m/rad)", str(id, "y"), Vector3(pp.rotation.y, 0, 0), tick, seen)
+		if pp.skel:
+			var hb: int = pp.skel.find_bone("hand_r")
+			if hb >= 0: _ss_track("puppet right hand", str(id, "h"), pp.skel.to_global(pp.skel.get_bone_global_pose(hb).origin), tick, seen)
+	var av = game.view.ambulance_view
+	if av:
+		for n in av.find_children("*", "Node3D", true, false):
+			if n.is_visible_in_tree(): _ss_track("ambulance " + str(n.name).left(14), n.get_instance_id(), n.global_position, tick, seen)
+	if str(args.get("stepscan", "")) == "2":
+		for top in game.view.get_children():
+			if not (top is Node3D) or top == av or top is CharPuppet: continue
+			var tname := _ss_name(top)
+			for n in [top] + top.find_children("*", "Node3D", true, false):
+				if n.is_visible_in_tree(): _ss_track("w " + tname + "/" + _ss_name(n.get_parent()) + "/" + _ss_name(n) + ("/" + str(n.mesh.resource_name if n.mesh.resource_name != "" else n.mesh.get_class()).left(14) if n is MeshInstance3D and n.mesh else ""), n.get_instance_id(), n.global_position, tick, seen)
+	for k in _ss_last.keys():
+		if not seen.has(k): _ss_last.erase(k)
+
+static func _ss_name(n: Node) -> String:
+	var s := str(n.name).replace("@", "")
+	var o := ""
+	for ch in s:
+		if not ch.is_valid_int(): o += ch
+	return o.left(18)
+
+func _step_report() -> void:
+	print("  stepscan (jitter: 0 = even motion; on/off: motion per frame with / without a sim update)")
+	var ks := _ss.keys()
+	ks.sort()
+	var amb := {"mot": 0.0, "jerk": 0.0, "mt": 0.0, "nt": 0, "mn": 0.0, "nn": 0}
+	for k in ks:
+		var c: Dictionary = _ss[k]
+		if str(k).begins_with("w "):
+			if c.mot > 0.05: _ss_line(k, c)
+			continue
+		if str(k).begins_with("ambulance"):
+			for f in amb: amb[f] += c[f]
+			continue
+		_ss_line(k, c)
+	_ss_line("ambulance (all nodes)", amb)
+	var nk := _ss_nodes.keys()
+	nk.sort_custom(func(x, y): return _ss_nodes[x][0] > _ss_nodes[y][0])
+	for k in nk.slice(0, 8):
+		var o = instance_from_id(k)
+		var path: String = str(o.get_path()) if o is Node else "?"
+		var par = o.get_parent() if o is Node else null
+		print("    node on %.2f off %.2f  %s  %s  parent meta %s" % [_ss_nodes[k][0], _ss_nodes[k][1], _ss_nodes[k][2], path.right(70), par.get_meta_list() if par else []])
+
+func _ss_line(k: String, c: Dictionary) -> void:
+	if c.mot < 0.001: return
+	var on: float = c.mt / maxf(1.0, c.nt)
+	var off: float = c.mn / maxf(1.0, c.nn)
+	print("    %-26s motion %8.2f  jitter %.3f  on %.4f  off %.4f  on/off %s" % [k, c.mot, c.jerk / c.mot, on, off, ("%.2f" % (on / off)) if off > 0.0 else "-"])
 
 var done := false
 func _finish() -> void:

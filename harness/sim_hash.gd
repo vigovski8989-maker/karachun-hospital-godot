@@ -2,6 +2,9 @@
 #   godot --headless --path . -s res://harness/sim_hash.gd -- --lv=1,5 --days=40 --mode=test,frame [--nomissions]
 # mode test  = speed 4, sim.step(0.05) (the harness path: 0.05 s updates)
 # mode frame = speed 4, sim.step(1/60 * GAME_PACE) (the game's per-frame path: one 0.037 s update per frame)
+# mode fixed = speed 4, the game's frame time through SimClock.advance with SimClock.fixed (whole 0.05 s updates from
+#   an accumulator); AutoPlayer every 120 updates, so it must print the same md5 as mode fixedref
+# mode fixedref = speed 4, sim.step(0.05 / 4): exactly one update(0.05) per call, AutoPlayer every 120 calls
 # Prints one HASH line per level and mode: md5 of save_json at full float precision. A sim change that is meant to
 # keep behaviour must leave every hash unchanged; run the unmodified sim twice first to see the gate is stable.
 extends SceneTree
@@ -35,15 +38,30 @@ static func run(lv: int, days: int, mode: String, missions: bool, sim = null) ->
 	sim.newGame(lv)
 	if missions: LevelMissions.enable(sim)
 	var ap := AutoPlayer.new(sim)
-	var step := 0.05 if mode == "test" else FRAME_STEP
+	var step := 0.05 if mode == "test" else (0.05 / 4.0 if mode == "fixedref" else FRAME_STEP)
 	var n := 0
 	var updates := 0
-	while sim.S.day < days and not sim.S.won and not sim.S.lost:
-		sim.speed = 4
-		sim.step(step)
-		n += 1
-		if n % 30 == 0: ap.tick()
-	updates = n
+	if mode == "fixed":
+		var clock := SimClock.new()
+		var was := SimClock.fixed
+		SimClock.fixed = true
+		var next_tick := 120
+		while sim.S.day < days and not sim.S.won and not sim.S.lost:
+			sim.speed = 4
+			clock.advance(sim, FRAME_STEP * 4.0)
+			if clock.updates >= next_tick:
+				ap.tick()
+				next_tick += 120
+		SimClock.fixed = was
+		updates = clock.updates
+	else:
+		var every := 120 if mode == "fixedref" else 30
+		while sim.S.day < days and not sim.S.won and not sim.S.lost:
+			sim.speed = 4
+			sim.step(step)
+			n += 1
+			if n % every == 0: ap.tick()
+		updates = n
 	return {"day": sim.S.day, "updates": updates, "cured": sim.S.cured, "pats": sim.S.pats.size(), "md5": state_md5(sim)}
 
 static func state_md5(sim) -> String:
