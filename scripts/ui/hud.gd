@@ -2298,6 +2298,9 @@ func _menu_settings() -> void:
 	row("Расчёт мира", [btn("Каждый кадр", func(): game.set_sim_fixed(false); show_menu(), "" if SimClock.fixed else "on"),
 		btn("Ровный шаг · тест", func(): game.set_sim_fixed(true); show_menu(), "on" if SimClock.fixed else "")],
 		"Тестовый режим: мир считается реже, ровными шагами, а движения между ними дорисовываются. Меньше нагрузка на процессор; ход партии может немного отличаться.")
+	row("Замеры на экране", [btn("Выкл", func(): game.set_perf_overlay(false); show_menu(), "" if game.perf_overlay_on else "on"),
+		btn("Вкл", func(): game.set_perf_overlay(true); show_menu(), "on" if game.perf_overlay_on else "")],
+		"Табличка с частотой кадров и нагрузкой для проверки на телефоне. Нажатие на неё обнуляет счёт за сессию.")
 	row("День и ночь", [btn("Живой свет" if game.day_night_on else "Только день", func(): game.toggle_day_night(); show_menu(), "on" if game.day_night_on else "")], "Настройка света. Состав ночной смены задаётся в разделе «Персонал».")
 	if game and game.view:
 		var hm_cur: String = game.view.heatmap_mode

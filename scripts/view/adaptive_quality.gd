@@ -23,7 +23,7 @@ func reset() -> void:
 	cpu_sum = 0.0
 	gpu_sum = 0.0
 
-# cpu_ms / gpu_ms: this frame's measured CPU (process + render submission) and GPU time. Zero when unknown
+# cpu_ms / gpu_ms: measured CPU (game logic of the last frame + render submission) and GPU time. Zero when unknown
 # (headless, or no measurement yet): then every slow interval counts as GPU-bound, as before.
 func sample(delta: float, current: String, ceiling: String, cpu_ms := 0.0, gpu_ms := 0.0) -> String:
 	if delta <= 0.0: return current

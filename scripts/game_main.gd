@@ -14,6 +14,15 @@ var settings_file := "user://settings.json"
 var sim: Sim
 var sim_clock := SimClock.new()   # per frame by default; SimClock.fixed = whole 0.05 s updates (setting "sim_fixed")
 var sim_fixed := false   # the player's setting; --fixedstep turns SimClock.fixed on for one launch without saving it
+var perf_overlay_on := false   # the player's setting "Замеры на экране"; --perf shows it for one launch without saving it
+var perf_overlay: PerfOverlay
+var t_sim_us := 0    # this frame: time spent in the simulation and in view.sync (PerfOverlay)
+var t_view_us := 0
+# Main-thread CPU of the last frame: every _process callback (game logic, view, HUD, sound), from the tree's
+# process_frame signal (just before the first _process) to RenderingServer.frame_pre_draw (after the last).
+# Performance.TIME_PROCESS is no use here: it is the maximum of the last second, refreshed once a second.
+var t_logic_us := 0
+var _t_frame_start_us := 0
 var view: WorldView
 var cam: IsoCam
 var hud: Hud
@@ -128,6 +137,9 @@ func _ready() -> void:
 	set_gfx(gfx, false)
 	_parse_args()
 	apply_frame_cap()
+	_apply_perf_overlay()
+	get_tree().process_frame.connect(_on_frame_start)
+	RenderingServer.frame_pre_draw.connect(_on_frame_logic_done)
 	_apply_sh_dbg()
 	# start: continue last level if saved, else level 1, then show level select (as 45.x)
 	var last = _last_lv()
@@ -421,6 +433,7 @@ func _bone_report() -> void:
 	print("BONES puppets ", n, " nan ", nan, " worst_scale_dev ", snappedf(worst, 0.0001), " ", wname, " farthest ", snappedf(far, 0.01), " ", fname, " simclock fixed=", SimClock.fixed, " updates=", sim_clock.updates, " t=", snappedf(float(sim.S.get("t", 0.0)), 0.01))
 
 func _process(delta: float) -> void:
+	t_sim_us = 0; t_view_us = 0
 	# debug-only (screenshots): every 1.5 s a waiting patient in the hall drops litter / is sick next to themselves
 	if dbg_mess > 0 and sim and not sim.S.is_empty() and Engine.get_process_frames() % 90 == 45:
 		var cand = sim.S.pats.filter(func(q): return not (q.state in ["treat", "dead", "leave"]) and not q.get("vs"))
@@ -459,7 +472,9 @@ func _process(delta: float) -> void:
 		if ap_frame % 30 == 0: ap.tick()
 	var target_pace := GAME_PACE * float(sim.speed)
 	_running_pace = move_toward(_running_pace, target_pace, dt * 1.8) if target_pace > 0.0 else 0.0
+	var t0 := Time.get_ticks_usec()
 	sim_clock.advance(sim, dt * _running_pace)
+	t_sim_us = Time.get_ticks_usec() - t0
 	_events()
 	if in_game and not auto_play and not boot_check and shot_path == "" and ghost == null and item_mode == null and claw_id < 0:
 		hud.try_room_guide()
@@ -472,9 +487,11 @@ func _process(delta: float) -> void:
 	if sun and sun.shadow_enabled and cam and dbg_sh.is_empty():
 		var shadow_reach := maxf(68.0, cam.cam_dist + cam.zoom * 1.55)
 		sun.directional_shadow_max_distance = minf(shadow_reach, 86.0) if OS.has_feature("mobile") else shadow_reach
+	var t1 := Time.get_ticks_usec()
 	sim_clock.view_begin(sim)
 	view.sync(gdt)
 	sim_clock.view_end()
+	t_view_us = Time.get_ticks_usec() - t1
 	_sync_ghost()
 	hud.tick(dt)
 	autosave_t += dt
@@ -865,6 +882,7 @@ func start_level(i: int, show_intro := true) -> void:
 	hud.close_panel()
 	cancel_modes()
 	sim.newGame(i)
+	if perf_overlay: perf_overlay.reset_session()
 	if show_intro or dbg_missions:
 		LevelMissions.enable(sim)
 	_after_new()
@@ -1175,6 +1193,7 @@ func _load_settings() -> void:
 	battery_saver = bool(st.get("battery_saver", false))
 	sim_fixed = bool(st.get("sim_fixed", false))
 	SimClock.fixed = sim_fixed or OS.get_cmdline_user_args().has("--fixedstep")
+	perf_overlay_on = bool(st.get("perf_overlay", false))
 	active_slot = clampi(int(st.get("slot", 0)), 0, 2)
 	var saved_scale := int(st.get("interface_scale", 100))
 	interface_scale = saved_scale if saved_scale in [90, 100, 110] else 100
@@ -1189,6 +1208,7 @@ func _save_settings() -> void:
 	st.day_night = day_night_on
 	st.battery_saver = battery_saver
 	st.sim_fixed = sim_fixed
+	st.perf_overlay = perf_overlay_on
 	st.slot = active_slot
 	st.interface_scale = interface_scale
 	if gfx_user: st.gfx = gfx
@@ -1223,9 +1243,12 @@ func set_sfx_vol(v: float) -> void:
 	_save_settings()
 # Normal play is capped at 60 FPS (30 with the battery saver): an uncapped phone renders frames nobody sees
 # and heats up. Checks, probes and debug launches (their own storage folder) stay uncapped.
+func _on_frame_start() -> void: _t_frame_start_us = Time.get_ticks_usec()
+func _on_frame_logic_done() -> void: t_logic_us = Time.get_ticks_usec() - _t_frame_start_us
+
 func _frame_cpu_ms() -> float:
 	if not _render_timing: return 0.0
-	return Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0 + RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
+	return float(t_logic_us) / 1000.0 + RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
 
 func _frame_gpu_ms() -> float:
 	if not _render_timing: return 0.0
@@ -1242,6 +1265,21 @@ func set_battery_saver(on: bool) -> void:
 	battery_saver = on
 	apply_frame_cap()
 	_save_settings()
+
+func set_perf_overlay(on: bool) -> void:
+	perf_overlay_on = on
+	_save_settings()
+	_apply_perf_overlay()
+
+func _apply_perf_overlay() -> void:
+	var want := perf_overlay_on or OS.get_cmdline_user_args().has("--perf")
+	if want and perf_overlay == null:
+		perf_overlay = PerfOverlay.new()
+		perf_overlay.game = self
+		hud.add_child(perf_overlay)
+	elif not want and perf_overlay != null:
+		perf_overlay.queue_free()
+		perf_overlay = null
 
 func set_sim_fixed(on: bool) -> void:
 	sim_fixed = on
