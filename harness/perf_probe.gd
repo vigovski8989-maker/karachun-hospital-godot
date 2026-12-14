@@ -22,6 +22,7 @@ extends SceneTree
 #   = sum |change of per-frame motion| / sum |motion|, and motion on frames with a sim update / without one),
 #   --stepscan=2 (also every other Node3D under the view, grouped by its top node and name; groups that move more on
 #   frames with an update are the ones still stepped)
+#   --noblobs=1 (no blob shadows under characters on low)
 #   --ambulance=1 (books an ambulance just before the measured frames), --md5=1 (md5 of the sim state at the end: interpolation must not leak into it)
 #   With DBG_OVERLAP=1 in the environment world_view prints overlapping pairs (< 0.4 m) every 600 frames.
 #   --lodcheck=1 and --shot=<png> need a window (no --headless): LOD presence, character triangle share, screenshot.
@@ -70,6 +71,7 @@ func _setup() -> void:
 		if steps % 30 == 0: ap.tick()
 	game.sim.events = []
 	game.set_gfx(str(args.get("gfx", "high")), false)
+	if args.has("noblobs"): game.view.set_ground_blobs(false)   # A/B for the low-preset blobs under characters
 	game.set_speed(int(args.get("speed", "1")))
 	game.center_cam()
 	if args.has("zoom"):

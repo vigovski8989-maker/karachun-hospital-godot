@@ -19,6 +19,24 @@ float variation(vec2 p) {
 	return fract((h.x + h.y) * h.z);
 }
 
+// smooth value noise: broad tone drift so large floors are not one flat colour
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return mix(mix(variation(i), variation(i + vec2(1.0, 0.0)), u.x),
+		mix(variation(i + vec2(0.0, 1.0)), variation(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+// rare soft scuffs: about one in five 2.4 m cells holds an oval mark of 0.2-0.7 m
+float scuff(vec2 p) {
+	vec2 c = floor(p / 2.4);
+	float present = step(0.80, variation(c + 17.0));
+	vec2 o = vec2(variation(c + 3.1), variation(c + 7.7)) * 1.6 + 0.4;
+	vec2 d = (p - c * 2.4 - o) / (vec2(0.34, 0.22) * mix(0.55, 1.0, variation(c + 11.3)));
+	return present * (1.0 - smoothstep(0.35, 1.0, length(d)));
+}
+
 float joint(float p, float width) {
 	float d = 0.5 - abs(fract(p) - 0.5);
 	return 1.0 - smoothstep(width, width + clamp(fwidth(p), 0.002, 0.14), d);
@@ -85,6 +103,7 @@ void fragment() {
 			float micro = variation(tid) * 0.045 - 0.022;
 			float vein = texture(grain_tex, world_pos.xz * 0.62 + vec2(variation(tid) * 0.37)).r;
 			tone *= (checker < 0.5 ? 0.945 : 1.032) + micro + (vein - 0.5) * 0.05 + bevel;
+			tone *= mix(0.955, 1.03, vnoise(world_pos.xz / 3.6)) * (1.0 - scuff(world_pos.xz) * 0.075);
 			rough = 0.66 + (1.0 - vein) * 0.08;
 		}
 	}

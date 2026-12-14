@@ -182,6 +182,7 @@ func sync(gdt: float) -> void:
 	_sync_doors(gdt)
 	_sync_dirty_wc(gdt)
 	_sync_chars(gdt)
+	_sync_ground_blobs()
 	_sync_litter(gdt)
 	_sync_heatmap(gdt)
 	_sync_machine_wear(gdt)
@@ -195,6 +196,50 @@ func sync(gdt: float) -> void:
 	if gdt > 0.0: _anim_rooms(gdt)
 	_tick_emotes(gdt)
 	_sync_labels()
+
+# Graphics "low" has no sun shadows: a soft round blob under every visible character keeps it on the floor.
+# One MultiMesh for all of them (one draw call); it fades out as the body rises (beds, carried patients).
+const GROUND_BLOB := preload("res://shaders/ground_blob.gdshader")
+var ground_blobs := false
+var _blob_mmi: MultiMeshInstance3D
+func set_ground_blobs(on: bool) -> void:
+	ground_blobs = on
+	if _blob_mmi: _blob_mmi.visible = on
+
+func _sync_ground_blobs() -> void:
+	if not ground_blobs: return
+	if _blob_mmi == null:
+		var plane := PlaneMesh.new()
+		plane.size = Vector2.ONE
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_custom_data = true
+		mm.mesh = plane
+		_blob_mmi = MultiMeshInstance3D.new()
+		_blob_mmi.name = "GroundBlobs"
+		_blob_mmi.multimesh = mm
+		_blob_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var m := ShaderMaterial.new()
+		m.shader = GROUND_BLOB
+		_blob_mmi.material_override = m
+		add_child(_blob_mmi)
+	var mm: MultiMesh = _blob_mmi.multimesh
+	if mm.instance_count < puppets.size():
+		mm.instance_count = puppets.size() + 16
+	var n := 0
+	for id in puppets:
+		var pp = puppets[id]
+		if not pp.visible: continue
+		var p: Vector3 = pp.global_position
+		# lying on a bed, hops and jumps lift the model inside the puppet, not the puppet itself
+		var lift: float = p.y + (pp.model.position.y if pp.model else 0.0)
+		var k := clampf(1.0 - lift / 0.45, 0.0, 1.0) * (1.0 - clampf(float(pp.lie_k), 0.0, 1.0))
+		if k <= 0.0: continue
+		var size: float = 0.8 * (pp.model.scale.x if pp.model else 1.0)
+		mm.set_instance_transform(n, Transform3D(Basis.from_scale(Vector3(size, 1.0, size)), Vector3(p.x, 0.008, p.z)))   # above the wayfinding marks (0.004)
+		mm.set_instance_custom_data(n, Color(0.55 * k, 0.0, 0.0, 0.0))
+		n += 1
+	mm.visible_instance_count = n
 
 func set_interior_light_budget(count: int) -> void:
 	_lamp_budget = count

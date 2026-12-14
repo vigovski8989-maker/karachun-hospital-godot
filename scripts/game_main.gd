@@ -383,6 +383,9 @@ func set_gfx(q: String, persist := true) -> void:
 			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 			env.environment.glow_enabled = false
 	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas, true)
+	# without sun shadows: blobs under characters and darker contact shading under furniture and along walls
+	view.set_ground_blobs(not sun.shadow_enabled)
+	WorldBuild.InteriorArt.contact_finish().set_shader_parameter("gain", 1.0 if sun.shadow_enabled else 1.7)
 	view.set_interior_light_budget(interior_lamps)
 	view.distant_animation_step = GFX_ANIM_STEP[q]
 	view.cpu_relief = false

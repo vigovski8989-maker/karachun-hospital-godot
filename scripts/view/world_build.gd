@@ -458,7 +458,7 @@ func _flush_walls() -> void:
 	_shadow_add("walls", wall_v, wall_n, false)
 	_shadow_add("walls", rwall_v, rwall_n, false)
 
-func _contact(center: Vector2, extent: Vector2, strength: float) -> void:
+func _contact(center: Vector2, extent: Vector2, strength: float, strip := false) -> void:
 	var p := center - extent * 0.5
 	var q := center + extent * 0.5
 	var points := [p, Vector2(q.x, p.y), q, Vector2(p.x, q.y)]
@@ -467,7 +467,7 @@ func _contact(center: Vector2, extent: Vector2, strength: float) -> void:
 		var v: Vector2 = points[i]
 		contact_v.append(Vector3(v.x, 0.002, v.y))
 		contact_uv.append(uvs[i])
-		contact_c.append(Color(1, 1, 1, strength))
+		contact_c.append(Color(clampf(extent.x / 4.0, 0.0, 1.0), clampf(extent.y / 4.0, 0.0, 1.0), 0.0 if strip else 1.0, strength))   # rg: size, b: 0 = one tile of a wall strip (see hospital_contact)
 
 func _walls_and_rooms(rooms: Array) -> void:
 	for r in rooms:
@@ -572,23 +572,23 @@ func _walls_and_rooms(rooms: Array) -> void:
 							if top:
 								box(1, .076, .026, x, 0, y + TH, RC)
 								if clinic: box(1, .032, .036, x, panel_height - .014, y + TH, zone_color(r.type))
-								_contact(Vector2(x + .5, y + TH + .08), Vector2(1.48, .72), .34)
+								_contact(Vector2(x + .5, y + TH + .08), Vector2(1.5, .72), .34, true)
 								if y > 0 and not _floor_rooms.has((y - 1) * int(sim.S.w) + x):
 									box(1, .085, .026, x, 0, y - .026, skirt)
 									box(1, .11, .028, x, .20, y - .028, bumper_c)
 									box(1, .026, .032, x, .31, y - .030, cap_cream_rail)
-									_contact(Vector2(x + .5, y - .12), Vector2(1.35, .52), .28)
+									_contact(Vector2(x + .5, y - .12), Vector2(1.5, .52), .28, true)
 								if not has_win and (light_x < 0.0 or absf(x + .5 - room_mid_x) < absf(light_x - room_mid_x)):
 									light_x = x + .5
 							else:
 								box(.026, .076, 1, x + TH, 0, y, RC)
 								if clinic: box(.036, .032, 1, x + TH, panel_height - .014, y, zone_color(r.type))
-								_contact(Vector2(x + TH + .08, y + .5), Vector2(.72, 1.48), .34)
+								_contact(Vector2(x + TH + .08, y + .5), Vector2(.72, 1.5), .34, true)
 								if x > 0 and not _floor_rooms.has(y * int(sim.S.w) + (x - 1)):
 									box(.026, .085, 1, x - .026, 0, y, skirt)
 									box(.028, .11, 1, x - .028, .20, y, bumper_c)
 									box(.032, .026, 1, x - .030, .31, y, cap_cream_rail)
-									_contact(Vector2(x - .12, y + .5), Vector2(.52, 1.35), .28)
+									_contact(Vector2(x - .12, y + .5), Vector2(.52, 1.5), .28, true)
 						else:
 							if top:
 								box(1, .55, .012, x, 0, y + TH, wain); box(1, .032, .024, x, .55, y + TH, rail); box(1, .08, .026, x, 0, y + TH, skirt)
@@ -625,7 +625,7 @@ func _walls_and_rooms(rooms: Array) -> void:
 							box(1, .145, .030, x, .21, y + 1.0, bumper_c)
 							box(1, .030, .034, x, .355, y + 1.0, cap_cream_rail)
 							box(1, .026, .032, x, .185, y + 1.0, cap_cream_rail)
-						_contact(Vector2(x + .5, y + 1 - TH * .5), Vector2(1.26, .68), .34)
+						_contact(Vector2(x + .5, y + 1 - TH * .5), Vector2(1.5, .68), .34, true)
 					if sR:
 						var is_feat_r: bool = InteriorArt.feature_room(str(r.type)) and y > int(r.y) and y < mini(int(r.y) + 3, int(r.y) + int(r.h) - 1)
 						var has_fwin_r: bool = (not is_feat_r) and y > int(r.y) and y < int(r.y) + int(r.h) - 1 and ((x + y) % 2 == 1 or (int(r.h) >= 5 and y == int(r.y) + 1))
@@ -651,7 +651,7 @@ func _walls_and_rooms(rooms: Array) -> void:
 							box(.030, .145, 1, x + 1.0, .21, y, bumper_c)
 							box(.034, .030, 1, x + 1.0, .355, y, cap_cream_rail)
 							box(.032, .026, 1, x + 1.0, .185, y, cap_cream_rail)
-						_contact(Vector2(x + 1 - TH * .5, y + .5), Vector2(.68, 1.26), .34)
+						_contact(Vector2(x + 1 - TH * .5, y + .5), Vector2(.68, 1.5), .34, true)
 			if dressed and light_x >= 0.0:
 				var lamp_pos := Vector3(light_x, RH - .49, r.y + TH + .075)
 				var sp_lamp: SpotLight3D = InteriorArt.sconce(live, dyn, lamp_pos, r.type)
@@ -875,7 +875,7 @@ func _fence() -> void:
 				if u % 4 == 0:
 					box(.30, cur_h_n + .18, .10, u - .15, -.15, v - TH - .08, ext_stone)
 					box(.36, .06, .14, u - .18, cur_h_n + .03, v - TH - .10, ext_cap)
-				_contact(Vector2(u + .5, v + .18), Vector2(1.24, .58), .34)
+				_contact(Vector2(u + .5, v + .18), Vector2(1.5, .58), .34, true)
 			if (u == 0 or sim.isHole(u - 1, v)) and not has_room:
 				var cur_h_w: float = shell_h if u == 0 else (cut_h + 0.14)
 				var has_win_w: bool = u == 0 and (u + v) % 3 == 1 and v > 0 and v < H - 1 and not sim.isHole(u, v - 1) and not sim.isHole(u, v + 1)
@@ -909,7 +909,7 @@ func _fence() -> void:
 				if v % 4 == 0:
 					box(.10, cur_h_w + .18, .30, u - TH - .08, -.15, v - .15, ext_stone)
 					box(.14, .06, .36, u - TH - .10, cur_h_w + .03, v - .18, ext_cap)
-				_contact(Vector2(u + .18, v + .5), Vector2(.58, 1.24), .34)
+				_contact(Vector2(u + .18, v + .5), Vector2(.58, 1.5), .34, true)
 			if v == H - 1 or sim.isHole(u, v + 1):
 				var is_main_ent := (v == H - 1 and absi(u - int(S.ent.x)) <= 1)
 				var is_amb_ent := (v == H - 1 and u == intake_door_x)
@@ -921,7 +921,7 @@ func _fence() -> void:
 					if u % 4 == 2:
 						box(.32, cut_h + .26, .12, u + .34, -.15, v + 1.20, ext_wall)
 						box(.38, .065, .16, u + .31, cut_h + .11, v + 1.19, ext_cap)
-					_contact(Vector2(u + .5, v + 1.05), Vector2(1.24, .68), .36)
+					_contact(Vector2(u + .5, v + 1.05), Vector2(1.5, .68), .36, true)
 			if u == W - 1 or sim.isHole(u + 1, v):
 				box(.30, .28, 1.0, u + .96, -.15, v, ext_plinth)
 				box(.24, cut_h, 1.0, u + .97, .08, v, ext_stone)
@@ -930,7 +930,7 @@ func _fence() -> void:
 				if v % 4 == 2:
 					box(.12, cut_h + .26, .32, u + 1.20, -.15, v + .34, ext_wall)
 					box(.16, .065, .38, u + 1.19, cut_h + .11, v + .31, ext_cap)
-				_contact(Vector2(u + 1.05, v + .5), Vector2(.68, 1.24), .36)
+				_contact(Vector2(u + 1.05, v + .5), Vector2(.68, 1.5), .36, true)
 
 	InteriorArt.entrance_portico(live, Vector3(float(S.ent.x) + 0.5, -.15, float(H)))
 	# Dress any inner courtyard garden holes with sculpted park trees & benches!
