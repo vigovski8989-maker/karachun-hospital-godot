@@ -13,8 +13,13 @@ extends SceneTree
 #   refreshes per frame (min / max / spread) for the stagger check
 #   --skate=1 (every puppet visible at full pose rate; stance-foot skate while walking: planar world speed of the
 #   lower ankle along the body's travel / body speed. 0 = planted, +0.2 = the clip is 20 % too slow for the body,
-#   negative = too fast. Per model+scale and per state/clip/speed; therapist models carry foot IK, listed apart)
+#   negative = too fast. Per model+scale and per state/clip/speed; therapist models carry foot IK, listed apart;
+#   also turns on the spot (SimBody.turning episodes: at a path corner / standing / at a seat, per game minute,
+#   angle and length) and body overlaps (pelvis to pelvis, or to a seated body's knees, closer than 0.35 m in the
+#   plane: pairs per frame and distinct pairs, by posture: standing / seated / lying))
 #   --nogait=1 (walk/jog clip speed from the per-branch constants, not from the body's real travel)
+#   --nofollow=1 (old view follow: the walk lags a body faster than 1.5 m/s, the run clip is not held; plan 1.8)
+#   --nofree=1 (old: a figure can be left in a closed corner or at the entrance while its body walks on; plan 1.9)
 #   --noidlephase=1 (standing idles start at phase 0, not at a phase from the id)
 #   --noblend=1 (one 0.25 s cross-fade for every pair of clips)
 #   --fixed=1 (SimClock.fixed: whole 0.05 s sim updates, view interpolated between them), --nointerp=1 (fixed without
@@ -53,12 +58,16 @@ func _setup() -> void:
 	game.view.pose_step_min = int(args.get("posestep", "1"))
 	if args.has("skate"): game.view.audit_all = true
 	CharPuppet.gait_match = not args.has("nogait")
+	CharPuppet.follow_body = not args.has("nofollow")
+	CharPuppet.free_figures = not args.has("nofree")
 	CharPuppet.idle_phase_by_id = not args.has("noidlephase")
 	CharPuppet.blend_by_pair = not args.has("noblend")
 	SimClock.fixed = args.has("fixed")
 	SimClock.interpolate = not args.has("nointerp")
 	game.snd_node.on = false
 	var seed_v := int(args.get("seed", "7"))
+	# --corners=old: stop and turn on every corner; late: build the level the old way, measure with arcs (same hospital)
+	Sim.smooth_corners = args.get("corners", "") not in ["old", "late"]
 	seed(seed_v)
 	game.sim.rng.seed = seed_v
 	game.start_level(int(args.get("lv", "4")), false)
@@ -70,6 +79,7 @@ func _setup() -> void:
 		steps += 1
 		if steps % 30 == 0: ap.tick()
 	game.sim.events = []
+	if args.get("corners", "") == "late": Sim.smooth_corners = true
 	game.set_gfx(str(args.get("gfx", "high")), false)
 	if args.has("noblobs"): game.view.set_ground_blobs(false)   # A/B for the low-preset blobs under characters
 	game.set_speed(int(args.get("speed", "1")))
@@ -152,7 +162,11 @@ func _process(delta: float) -> bool:
 		rows.prims.append(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
 		rows.fps.append(Performance.get_monitor(Performance.TIME_FPS))
 		rows.poses.append(CharPuppet.pose_refreshes - poses0)
-		if args.has("skate"): _skate_sample(dt * pace)
+		if args.has("skate"):
+			_skate_sample(dt * pace)
+			_turn_sample(dt * pace)
+			_overlap_sample()
+			_follow_sample()
 	if frame == warm + count:
 		var S: Dictionary = game.sim.S
 		print("PROBE lv=", S.lv, " day=", S.day, " speed=", game.sim.speed, " gfx=", game.gfx, " pats=", S.pats.size(),
@@ -187,7 +201,9 @@ func _process(delta: float) -> bool:
 		ps.sort()
 		print("  pose refreshes per frame: avg %.1f  min %d  max %d  spread %d  (spread_by_id=%s)" % [_avg(ps), ps[0], ps.back(), ps.back() - ps[0], CharPuppet.spread_by_id])
 		if args.has("advtest"): print("  ap.advance(0) over visible puppets avg %.2f ms" % (adv_sum / count))
-		if args.has("skate"): _skate_report()
+		if args.has("skate"):
+			_skate_report()
+			_follow_report()
 		done = true
 		_finish()
 	return false
@@ -550,6 +566,155 @@ func _skate_sample(gdt: float) -> void:
 
 var _idle_frames := 0
 var _idle_slides := []
+var _turn_open := {}    # entity id -> [context, yaw at start, game time at start, largest yaw change]
+var _turns := []        # [context, degrees, game seconds]
+var _skate_t := 0.0     # game seconds sampled
+var _ov := {}           # posture pair -> [pair-frames, {pair: true}]
+var _ov_frames := 0
+var _seated_near := []   # per frame, the closest standing body to any seated body (pelvis to pelvis / knees), m
+
+# turning on the spot, from the sim's own flag; and path corners walked on an arc (the heading moves while the body
+# keeps going), 45 degrees or more in one go
+var _arc_open := {}     # entity id -> [last yaw, turned so far, start time]
+func _turn_sample(gdt: float) -> void:
+	_skate_t += gdt
+	for e in game.sim.S.pats + game.sim.S.staff:
+		var id = e.id
+		var tr: bool = e.get("turning", false)
+		var yw := float(e.get("yaw", 0.0))
+		var ao = _arc_open.get(id)
+		if ao == null: _arc_open[id] = [yw, 0.0, _skate_t]
+		else:
+			var dy := wrapf(yw - ao[0], -PI, PI)
+			if absf(dy) > .002 and not tr and e.get("path") != null and e.path.size() > 0 and float(e.get("v", 0.0)) > .1:
+				ao[1] += dy
+			else:
+				if absf(ao[1]) >= PI / 4.0: _turns.append(["path corner on an arc", rad_to_deg(absf(ao[1])), _skate_t - ao[2]])
+				ao[1] = 0.0
+				ao[2] = _skate_t
+			ao[0] = yw
+		if tr and not _turn_open.has(id):
+			var ctx := "standing"
+			if e.get("vs"): ctx = "seat"
+			elif e.get("path") != null and e.path.size() > 0: ctx = "path corner"
+			_turn_open[id] = [ctx, float(e.get("yaw", 0.0)), _skate_t, 0.0]
+		elif tr:
+			var o = _turn_open[id]
+			o[3] = maxf(o[3], absf(wrapf(float(e.get("yaw", 0.0)) - o[1], -PI, PI)))
+		elif _turn_open.has(id):
+			var o2 = _turn_open[id]
+			_turns.append([o2[0], rad_to_deg(o2[3]), _skate_t - o2[2]])
+			_turn_open.erase(id)
+
+# bodies inside each other: pelvis to pelvis (and to a seated body's knees) in the plane
+func _overlap_sample() -> void:
+	var pts := []   # [id, posture, [points]]
+	for id in game.view.puppets:
+		var pp = game.view.puppets[id]
+		if not pp.visible or pp.skel == null: continue
+		var pv: int = pp.skel.find_bone("pelvis")
+		if pv < 0: continue
+		var gt: Transform3D = pp.skel.global_transform
+		var posture := "lying" if pp.lie_k > .5 else ("seated" if pp._seat_w > .6 else "standing")
+		var ps := [gt * pp.skel.get_bone_global_pose(pv).origin]
+		if posture == "seated":
+			for b in ["calf_l", "calf_r"]:
+				var bi: int = pp.skel.find_bone(b)
+				if bi >= 0: ps.append(gt * pp.skel.get_bone_global_pose(bi).origin)
+		var e = game.sim.staff_by_id(id) if pp.is_staff else game.sim.pat_by_id(id)
+		var who := "%s %s %s" % [pp.kind if pp.is_staff else "patient", str(e.get("state", "")) if e is Dictionary else "?", pp.cur]
+		pts.append([id, posture, ps, who])
+	_ov_frames += 1
+	var near_seated := 9.0
+	for i in pts.size():
+		for j in range(i + 1, pts.size()):
+			var a = pts[i]
+			var b = pts[j]
+			if a[1] == "lying" and b[1] == "lying": continue
+			var dmin := 9.0
+			for pa in a[2]:
+				for pb in b[2]:
+					dmin = minf(dmin, Vector2(pa.x - pb.x, pa.z - pb.z).length())
+			if (a[1] == "seated") != (b[1] == "seated") and "standing" in [a[1], b[1]]: near_seated = minf(near_seated, dmin)
+			if dmin >= .35: continue
+			var names := [a[1], b[1]]
+			names.sort()
+			var k := "%s + %s" % names
+			if not _ov.has(k): _ov[k] = [0, {}]
+			_ov[k][0] += 1
+			var pk := "%s-%s" % [str(a[0]), str(b[0])]
+			if not _ov[k][1].has(pk): _ov[k][1][pk] = [0, "%s / %s, %.2f m" % [a[3], b[3], dmin]]
+			_ov[k][1][pk][0] += 1
+	if near_seated < 9.0: _seated_near.append(near_seated)
+# The drawn figure against its sim body while the body walks: how far behind it is (m), and for hurrying bodies (sim
+# speed above 1.9 m/s) whether the run clip plays and how long each run of Jog_Fwd lasts, in frames
+var _fol := {}          # "patient" / "staff" / "hurry" -> lags
+var _hurry := [0, 0]    # hurrying frames: [with Jog_Fwd, all]
+var _run_open := {}     # puppet id -> frames of Jog_Fwd so far
+var _runs := []         # finished runs, frames
+# Whole trips (path non-empty to empty) on which the body went faster than 1.9 m/s at least once: frames of walking
+# (body moving, walk or run clip) with the run clip, and switches between Walk and Jog_Fwd per trip
+var _trip := {}         # entity id -> [hurried, walk frames, jog frames, switches, last clip]
+var _trips := []        # finished hurried trips: [walk frames, jog frames, switches]
+func _trip_sample(id, pp, e) -> void:
+	var on_path: bool = e is Dictionary and e.get("path") != null and not e.path.is_empty() and pp.visible
+	if not on_path:
+		if _trip.has(id):
+			var t: Array = _trip[id]
+			if t[0] and t[1] > 0: _trips.append([t[1], t[2], t[3]])
+			_trip.erase(id)
+		return
+	var t: Array = _trip.get(id, [false, 0, 0, 0, ""])
+	if float(e.get("v", 0.0)) > 1.9: t[0] = true
+	if float(e.get("v", 0.0)) > .3 and (pp.cur == "Walk" or pp.cur == "Jog_Fwd"):
+		t[1] += 1
+		if pp.cur == "Jog_Fwd": t[2] += 1
+		if t[4] != "" and t[4] != pp.cur: t[3] += 1
+		t[4] = pp.cur
+	_trip[id] = t
+
+func _follow_sample() -> void:
+	for id in game.view.puppets:
+		var pp = game.view.puppets[id]
+		_trip_sample(id, pp, game.sim.staff_by_id(id) if pp.is_staff else game.sim.pat_by_id(id))
+		var jog: bool = pp.visible and pp.cur == "Jog_Fwd"
+		if jog: _run_open[id] = int(_run_open.get(id, 0)) + 1
+		elif _run_open.has(id):
+			_runs.append(_run_open[id]); _run_open.erase(id)
+		if not pp.visible or pp.vw_pos != null or pp.lie_k > .05: continue
+		var e = game.sim.staff_by_id(id) if pp.is_staff else game.sim.pat_by_id(id)
+		if not (e is Dictionary) or e.get("vs") != null or e.get("path") == null or e.path.is_empty(): continue
+		var v: float = float(e.get("v", 0.0))
+		if v < .3: continue
+		var who := "hurry" if v > 1.9 else ("staff" if pp.is_staff else "patient")
+		var drawn: Vector3 = pp.position - pp.sep_off
+		var lag := Vector2(drawn.x - (float(e.x) + .5), drawn.z - (float(e.y) + .5)).length()
+		if not _fol.has(who): _fol[who] = []
+		_fol[who].append(lag)
+		if who == "hurry":
+			_hurry[1] += 1
+			if jog: _hurry[0] += 1
+
+func _follow_report() -> void:
+	print("  drawn figure behind its walking sim body (m):")
+	for who in ["patient", "staff", "hurry"]:
+		if not _fol.has(who): continue
+		var a: Array = _fol[who].duplicate()
+		a.sort()
+		print("    %-8s frames %6d  median %.2f  p90 %.2f  max %.2f" % [who, a.size(), a[a.size() / 2], a[int(a.size() * .9)], a.back()])
+	var r: Array = _runs.duplicate()
+	r.sort()
+	var short := 0
+	for n in r: if n <= 18: short += 1
+	var tw := 0
+	var tj := 0
+	var sw := []
+	for t in _trips:
+		tw += t[0]; tj += t[1]; sw.append(t[2])
+	sw.sort()
+	if not sw.is_empty(): print("  hurried trips %d: walking frames %d, with the run clip %.0f %%; walk/run switches per trip median %d  p90 %d  max %d, total %d" % [_trips.size(), tw, 100.0 * tj / maxf(1, tw), sw[sw.size() / 2], sw[int(sw.size() * .9)], sw.back(), sw.reduce(func(a, b): return a + b, 0)])
+	print("  hurrying (sim > 1.9 m/s): %d frames, run clip on %d (%.0f %%); finished runs %d, frames median %s, 18 frames or fewer %d" % [_hurry[1], _hurry[0], 100.0 * _hurry[0] / maxf(1, _hurry[1]), r.size(), str(r[r.size() / 2]) if not r.is_empty() else "-", short])
+
 func _skate_report() -> void:
 	var sl: Array = _idle_slides.duplicate()
 	sl.sort()
@@ -557,6 +722,35 @@ func _skate_report() -> void:
 		var fast := 0
 		for v in sl: if v > .3: fast += 1
 		print("  idle slide: %d of %d standing frames move > 0.05 m/s (%.1f %%), > 0.3 m/s: %d; median %.2f  p90 %.2f  max %.2f m/s" % [sl.size(), _idle_frames, 100.0 * sl.size() / maxf(1, _idle_frames), fast, sl[sl.size() / 2], sl[int(sl.size() * .9)], sl.back()])
+	var tby := {}
+	for t in _turns:
+		if not tby.has(t[0]): tby[t[0]] = []
+		tby[t[0]].append(t)
+	var bodies: int = game.sim.S.pats.size() + game.sim.S.staff.size()
+	print("  turns on the spot: %d in %.0f game s (%d bodies now)" % [_turns.size(), _skate_t, bodies])
+	for k in tby:
+		var bins := [0, 0, 0, 0, 0]
+		var secs := 0.0
+		for t in tby[k]:
+			var d: float = t[1]
+			bins[0 if d < 10 else (1 if d < 30 else (2 if d < 60 else (3 if d < 120 else 4)))] += 1
+			secs += t[2]
+		print("    %-12s n %4d  per game min %5.1f  deg <10 / 10-30 / 30-60 / 60-120 / >120 = %s  avg %.2f game s" % [k, tby[k].size(), tby[k].size() * 60.0 / maxf(1.0, _skate_t), bins, secs / tby[k].size()])
+	print("  overlaps (< 0.35 m, pelvis / seated knees) over %d frames:" % _ov_frames)
+	for k in _ov:
+		print("    %-20s pair-frames %5d  distinct pairs %3d" % [k, _ov[k][0], _ov[k][1].size()])
+		var pairs: Array = _ov[k][1].values()
+		pairs.sort_custom(func(x, y): return x[0] > y[0])
+		for pr in pairs.slice(0, 5): print("      %5d frames  %s" % pr)
+	var sn: Array = _seated_near.duplicate()
+	sn.sort()
+	if not sn.is_empty():
+		var under := [0, 0, 0]
+		for d in sn:
+			if d < .35: under[0] += 1
+			if d < .5: under[1] += 1
+			if d < .7: under[2] += 1
+		print("  standing body closest to a seated one (pelvis / knees), per frame with both: min %.2f  p5 %.2f  median %.2f m; frames < 0.35 / 0.5 / 0.7 m: %s of %d" % [sn[0], sn[int(sn.size() * .05)], sn[sn.size() / 2], under, sn.size()])
 	# idle phase twins: standing puppets in the same idle clip within 0.03 s of each other (lockstep idles)
 	var by_clip := {}
 	for id in game.view.puppets:

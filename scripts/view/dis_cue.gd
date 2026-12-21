@@ -326,7 +326,7 @@ static func tick(p: CharPuppet, gdt: float, moving: bool, scene_allows_gesture :
 	var c: Dictionary = p.cue
 	if c.is_empty(): return
 	var b: Dictionary = c.b
-	var T = Time.get_ticks_msec() / 1000.0
+	var T: float = p.cue_t   # CharPuppet symptom clock, not the real one
 	var live: bool = scene_allows_gesture and p.lie_k < 0.3 and p.cue_vs == null and c.get("story_alive", true)
 	if c.has("story_time"):
 		live = live and p.visible and c.story_q < 0.0
@@ -415,7 +415,7 @@ static func bones(p: CharPuppet) -> void:
 	var sk: Skeleton3D = p.skel
 	var live: bool = c.get("pose_live", false)
 	var env: float = c.env if live else 0.0
-	var T = Time.get_ticks_msec() / 1000.0
+	var T: float = p.cue_t   # CharPuppet symptom clock, not the real one
 	var fwd: Vector3 = (sk.global_basis.inverse() * p.global_basis * Vector3(0, 0, 1)).normalized()
 	var up := Vector3.UP
 	var side: Vector3 = up.cross(fwd).normalized()   # rotating `up` about this axis by +a leans the body forward

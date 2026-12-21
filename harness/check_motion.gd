@@ -27,13 +27,21 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 func _run() -> void:
-	_corner(false)
-	_corner(true)
+	Sim.smooth_corners = false
+	_corner_stop(false)
+	_corner_stop(true)
+	Sim.smooth_corners = true
+	for step in [FRAME * .56, .0373, .05]:
+		for who in ["patient", "staff", "hurry"]: _corner_arc(who, step)
+	_arc_interrupted()
 	_closed_passage()
 	_route_cache()
 	_check_walker_index()
 	_check_culled_actors()
 	_check_pause()
+	_check_symptom_clock()
+	for speed in [1, 4]: _check_hurry_run(speed)
+	_check_free_figures()
 	_check_bench_reservation()
 	_check_delayed_seating()
 	for fps in [30, 60]:
@@ -54,7 +62,66 @@ func _sim() -> Sim:
 	sim.newGame(1)
 	return sim
 
-func _corner(staff: bool) -> void:
+# a route with a right angle, two corners in neighbouring tiles and a full turn back: the body never leaves the tiles
+# of the route, keeps walking round the right angles and stops only where it has to turn back
+func _corner_arc(who: String, dt: float) -> void:
+	var sim := _sim()
+	var label := "%s at %.4f s" % [who, dt]
+	var route := [Vector2i(5, 5), Vector2i(6, 5), Vector2i(7, 5), Vector2i(8, 5), Vector2i(8, 6), Vector2i(8, 7), Vector2i(8, 8),
+		Vector2i(9, 8), Vector2i(9, 9), Vector2i(10, 9), Vector2i(11, 9), Vector2i(12, 9), Vector2i(12, 8), Vector2i(12, 7)]
+	var e := {"id": 1000, "state": "seek", "x": 5.0, "y": 5.0, "dir": 0, "yaw": PI / 2.0, "path": []}
+	for q: Vector2i in route.slice(1): e.path.append({"x": q.x, "y": q.y})
+	if who == "patient": e.dis = "pocketwinter"
+	var slowest := INF
+	var slip := 0.0
+	var jump := 0.0
+	var left_route := false
+	var wall := INF
+	var t := 0.0
+	while not e.path.is_empty() and t < 60.0:
+		var was := Vector2(e.x, e.y)
+		sim.move(e, dt, 3.0 if who == "hurry" else 2.2)
+		t += dt
+		var now := Vector2(e.x, e.y)
+		var step := now - was
+		var tile := Vector2i(roundi(e.x), roundi(e.y))
+		left_route = left_route or not route.has(tile)
+		# distance to the nearest point of any tile off the route: a straight walk keeps half a metre
+		for x in range(tile.x - 1, tile.x + 2):
+			for y in range(tile.y - 1, tile.y + 2):
+				if not route.has(Vector2i(x, y)):
+					wall = minf(wall, (now - now.clamp(Vector2(x - .5, y - .5), Vector2(x + .5, y + .5))).length())
+		jump = maxf(jump, step.length())
+		if step.length() > .0001: slip = maxf(slip, absf(Sim.angd(atan2(step.x, step.y), e.yaw)))
+		if now.distance_to(Vector2(5, 5)) > 1.5 and now.distance_to(Vector2(12, 7)) > 1.0: slowest = minf(slowest, e.v)
+	_check(e.path.is_empty() and Vector2(e.x, e.y) == Vector2(12, 7), label + ": reaches the end of the route")
+	_check(slowest > .7, label + ": keeps walking round the corners (slowest %.2f m/s)" % slowest)
+	_check(not left_route and wall > .499, label + ": stays on the tiles of the route (%.3f m from the others)" % wall)
+	_check(slip <= Sim.WALK_ANGLE + .001, label + ": does not slide sideways on the arc")
+	_check(jump <= (2.2 if who == "hurry" else Sim.STAFF_VMAX) * dt + .0001, label + ": never jumps")
+
+# the route changes in the middle of an arc, and a body starts with a right angle behind its back
+func _arc_interrupted() -> void:
+	var sim := _sim()
+	for back in [false, true]:
+		var e := {"id": 1000, "state": "seek", "x": 5.0, "y": 5.0, "dir": 0, "yaw": PI / 2.0, "dis": "pocketwinter", "path": [
+			{"x": 6, "y": 5}, {"x": 7, "y": 5}, {"x": 7, "y": 6}, {"x": 7, "y": 7}]}
+		var t := 0.0
+		while t < 20.0 and not (e.x > 6.75 and e.y > 5.05):
+			sim.move(e, .0373)
+			t += .0373
+		_check(t < 20.0 and e.yaw > .1 and e.yaw < PI / 2.0 - .1, "the body is in the middle of an arc")
+		e.path = [{"x": 6, "y": 5}, {"x": 5, "y": 5}] if back else [{"x": 8, "y": 5}, {"x": 8, "y": 4}]
+		var goal := Vector2(5, 5) if back else Vector2(8, 4)
+		var off := 0.0
+		t = 0.0
+		while not e.path.is_empty() and t < 20.0:
+			sim.move(e, .0373)
+			t += .0373
+			off = maxf(off, absf(e.y - 5.0) if back else (5.0 - e.y if e.x < 7.4 else 0.0))
+		_check(Vector2(e.x, e.y) == goal and off < .25, "a route changed on an arc is followed from there (%s)" % ("back" if back else "on"))
+
+func _corner_stop(staff: bool) -> void:
 	var sim := _sim()
 	var label := "staff" if staff else "patient"
 	var e := {"id": 1000, "state": "seek", "x": 5.0, "y": 5.0, "dir": 0, "path": [
@@ -217,6 +284,150 @@ func _check_pause() -> void:
 		var pose: Array = before[e.id]
 		_check(p.transform.is_equal_approx(pose[0]) and p.model.transform.is_equal_approx(pose[1]) and is_equal_approx(p.ap.current_animation_position, pose[2]), "pause freezes %s" % e.get("dis", e.get("type")))
 	view.queue_free()
+
+# Symptom gestures run on game time: the same frames give the same pose however long each real frame took, and x4
+# runs the clock four times as fast.
+func _symptom_run(delay_ms: int, pace: float, frames: int) -> Array:
+	seed(4242)
+	var sim := _sim()
+	var view := _view(sim)
+	var ids: Array = []
+	for i in 4:
+		var p: Dictionary = sim.spawnPatient()
+		p.dis = ["giggles", "jellyspine", "drumheart", "squareeyes"][i]
+		p.x = 18.25 + .6 * i
+		p.y = 21.4
+		ids.append(p.id)
+	for f in frames:
+		view.sync(FRAME * .56 * pace)
+		if delay_ms > 0: OS.delay_msec(delay_ms)
+	var out: Array = []
+	for id in ids:
+		var p: CharPuppet = view.puppets[id]
+		var bones: Array = []
+		for b in p.skel.get_bone_count(): bones.append(p.skel.get_bone_pose_rotation(b))
+		out.append({"t": p.cue_t, "model": p.model.transform, "bones": bones})
+	view.queue_free()
+	return out
+
+func _check_symptom_clock() -> void:
+	var a := _symptom_run(0, 1.0, 240)
+	var b := _symptom_run(7, 1.0, 240)
+	var same := true
+	for i in a.size():
+		same = same and a[i].model.is_equal_approx(b[i].model)
+		for k in a[i].bones.size(): same = same and a[i].bones[k].is_equal_approx(b[i].bones[k])
+	_check(same, "symptom poses do not depend on how long real frames take")
+	_check(absf(a[0].t - 4.0) < 1e-6, "symptom clock runs at real speed at x1 (%.4f s after 240 frames)" % a[0].t)
+	var fast := _symptom_run(0, 4.0, 60)
+	_check(absf(fast[0].t - 4.0) < 1e-6, "symptom clock runs four times as fast at x4 (%.4f s after 60 frames)" % fast[0].t)
+
+# A hurrying body (2.2 m/s) along the hall: the drawn figure keeps up with it and runs the whole way instead of
+# breaking off into a walk (plan 1.8). The old follow is checked to break off, so the test does see the difference.
+func _hurry_run(speed: int) -> Dictionary:
+	var sim := _sim()
+	var view := _view(sim)
+	var e: Dictionary = sim.hire("doctor", 0)
+	e.x = 12.0; e.y = 16.45; e.yaw = PI / 2; e.dir = 0
+	e.path = [{"x": 22.0, "y": 16.45}]
+	view.sync(0.0)
+	var p: CharPuppet = view.puppets[e.id]
+	var gdt: float = FRAME * .56 * speed
+	var r := {"fast": 0, "jog": 0, "breaks": 0, "lag": 0.0}
+	var was_jog := false
+	while not e.path.is_empty() and r.fast < 100000:
+		var remaining := gdt
+		while remaining > .00001:
+			var sub := minf(remaining, .05)
+			sim.move(e, sub, 3.0)
+			remaining -= sub
+		view.sync(gdt)
+		var jog: bool = p.cur == p.anim_name("Jog_Fwd")
+		if float(e.v) > CharPuppet.RUN_ON:
+			r.fast += 1
+			if jog: r.jog += 1
+			var drawn: Vector3 = p.position - p.sep_off
+			r.lag = maxf(r.lag, Vector2(drawn.x - e.x - .5, drawn.z - e.y - .5).length())
+		if was_jog and not jog and float(e.v) > CharPuppet.RUN_OFF: r.breaks += 1
+		was_jog = jog
+	view.queue_free()
+	return r
+
+func _check_hurry_run(speed: int) -> void:
+	var at := " at x%d" % speed
+	var r := _hurry_run(speed)
+	_check(r.fast > 0 and r.jog == r.fast and r.breaks == 0, "a hurrying body runs all the way (%d of %d frames, %d breaks)%s" % [r.jog, r.fast, r.breaks, at])
+	_check(r.lag < .3, "the drawn figure keeps up with a hurrying body (%.2f m behind)%s" % [r.lag, at])
+	CharPuppet.follow_body = false
+	var old := _hurry_run(speed)
+	CharPuppet.follow_body = true
+	_check(old.jog < old.fast / 2 and old.lag > .3, "the old follow breaks off the run (%d of %d frames, %.2f m behind)%s" % [old.jog, old.fast, old.lag, at])
+
+# The figure must not be left behind its body (plan 1.9). Someone in a queue who walks along the front of the building to
+# a place in the hall is not one of the group waiting outside and is not drawn at their distance from the facade: that
+# spot can be off the walkable strip. Returns the largest distance between figure and body, m.
+func _passer_by() -> float:
+	var sim := _sim()
+	var view := _view(sim)
+	var row: int = int(sim.S.h) - 1
+	var x0: int = int(sim.S.ent.x) - 3
+	var x1: int = x0
+	while x1 > 2 and sim.walk0(x1 - 1, row): x1 -= 1
+	_check(x0 - x1 > 8, "there is a walk along the front (%d tiles)" % (x0 - x1))
+	var e: Dictionary = sim.spawnPatient()
+	e.state = "queue"; e.x = float(x0); e.y = float(row); e.yaw = -PI / 2; e.dir = 2
+	e.wsp = {"x": x1, "y": row - 8}
+	e.path = [{"x": x1, "y": row}]
+	view.sync(0.0)
+	var p: CharPuppet = view.puppets[e.id]
+	var lag := 0.0
+	var t := 0.0
+	while not e.path.is_empty() and t < 60.0:
+		sim.move(e, FRAME * .56)
+		view.sync(FRAME * .56)
+		t += FRAME * .56
+		lag = maxf(lag, Vector2(p.position.x - e.x - .5, p.position.z - e.y - .5).length())
+	view.queue_free()
+	return lag
+
+# A figure in a corner closed by bins while its body is already in the hall: seconds until it is back with the body, INF
+# if it never comes; and the fastest it moved, m/s (it walks out, it does not jump).
+func _from_closed_corner() -> Array:
+	var sim := _sim()
+	sim.S.money = 1000000
+	for y in [12, 18]:
+		_check(sim.buildRoom({"type": "lab", "x": 8, "y": y, "w": 5, "h": 5, "side": 3}) == null, "a lab is built")
+	_check(sim.placeItem("bin", 8, 17, 1) != null and sim.placeItem("bin", 12, 17, 1) != null, "bins close the passage")
+	var view := _view(sim)
+	var e: Dictionary = sim.hire("nurse", 0)
+	e.state = "idle"; e.path = []; e.x = 10.0; e.y = 17.0
+	view.sync(0.0)
+	view.sync(FRAME * .56)
+	_check(view.nav_open(5, 17) and not view.nav_open(10, 17), "the view knows which tiles are closed off")
+	e.x = 5.0
+	var p: CharPuppet = view.puppets[e.id]
+	var t := 0.0
+	var fastest := 0.0
+	while t < 20.0:
+		var was := p.position
+		view.sync(FRAME * .56)
+		t += FRAME * .56
+		fastest = maxf(fastest, p.position.distance_to(was) / (FRAME * .56))
+		if Vector2(p.position.x - 5.5, p.position.z - 17.5).length() < .1: break
+	view.queue_free()
+	return [t if t < 20.0 else INF, fastest]
+
+func _check_free_figures() -> void:
+	var lag := _passer_by()
+	_check(lag < .6, "a figure walking along the front keeps up with its body (%.2f m behind)" % lag)
+	var out := _from_closed_corner()
+	_check(out[0] < 8.0, "a figure leaves a closed corner and joins its body (%.1f s)" % out[0])
+	_check(out[1] < 3.1, "it walks out, without a jump (%.1f m/s)" % out[1])
+	CharPuppet.free_figures = false
+	var old_lag := _passer_by()
+	var old_out := _from_closed_corner()
+	CharPuppet.free_figures = true
+	_check(old_lag > 1.5 and old_out[0] == INF, "the old way leaves both behind (%.2f m, %.1f s)" % [old_lag, old_out[0]])
 
 func _check_bench_reservation() -> void:
 	var sim := _sim()

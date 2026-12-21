@@ -394,6 +394,34 @@ func _nav_blocked_raw(x: int, y: int) -> bool:
 	if k == "plant" or k == "noticeboard": return false
 	return not it.get("soft") or k in CharPuppet.CHAIRS
 
+# Tiles a figure can walk to from the entrance, over the same grid as nav_tiles. Lives as long as the nav_blocked memo.
+var _open := PackedByteArray()
+var _open_src = null
+func nav_open(x: int, y: int) -> bool:
+	var w: int = sim.S.w
+	var rows: int = int(sim.S.h) + 2
+	if x < 0 or y < 0 or x >= w or y >= rows: return false
+	item_at_tile(x, y)   # rebuilds _tiles first if the room/item counts moved
+	if not is_same(_open_src, _tiles) or _open.size() != w * rows:
+		_open_src = _tiles
+		_open = PackedByteArray()
+		_open.resize(w * rows)
+		var q := PackedInt32Array([int(sim.S.ent.y) * w + int(sim.S.ent.x)])
+		_open[q[0]] = 1
+		var i := 0
+		while i < q.size():
+			var c := q[i]
+			i += 1
+			for o in [Vector2i.RIGHT, Vector2i.LEFT, Vector2i.DOWN, Vector2i.UP]:
+				var nx: int = c % w + o.x
+				var ny: int = c / w + o.y
+				if nx < 0 or ny < 0 or nx >= w or ny >= rows: continue
+				var n := ny * w + nx
+				if _open[n] or nav_blocked(nx, ny): continue
+				_open[n] = 1
+				q.append(n)
+	return _open[y * w + x] == 1
+
 func nav_tiles(start: Vector2i, goal: Vector2i) -> Array[Vector2i]:
 	if _nav_grid == null:
 		_nav_grid = AStarGrid2D.new()
@@ -1050,6 +1078,9 @@ func _separate(gdt: float) -> void:
 	for p in arr:
 		var base: Vector3 = p.position
 		var max_shift := SEP_SPEED * gdt
+		if p._nav_escape:   # leaving a closed corner over the furniture: the wall checks below would hold it back
+			p.sep_off = Vector3.ZERO
+			continue
 		if p.is_fixed():
 			p.sep_off = p.sep_off.move_toward(Vector3.ZERO, max_shift)
 			p.position = base + p.sep_off

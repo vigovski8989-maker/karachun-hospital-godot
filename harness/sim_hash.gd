@@ -5,6 +5,7 @@
 # mode fixed = speed 4, the game's frame time through SimClock.advance with SimClock.fixed (whole 0.05 s updates from
 #   an accumulator); AutoPlayer every 120 updates, so it must print the same md5 as mode fixedref
 # mode fixedref = speed 4, sim.step(0.05 / 4): exactly one update(0.05) per call, AutoPlayer every 120 calls
+# --corners=old = the sim before the corner arcs (SimBody.smooth_corners off)
 # Prints one HASH line per level and mode: md5 of save_json at full float precision. A sim change that is meant to
 # keep behaviour must leave every hash unchanged; run the unmodified sim twice first to see the gate is stable.
 extends SceneTree
@@ -17,6 +18,7 @@ func _init() -> void:
 		if a.begins_with("--") and a.contains("="):
 			var kv = a.substr(2).split("=")
 			args[kv[0]] = kv[1]
+	Sim.smooth_corners = args.get("corners", "") != "old"
 	var lvs: Array = []
 	for s in str(args.get("lv", "1,5")).split(","): lvs.append(int(s) - 1)
 	var days := int(args.get("days", "40"))

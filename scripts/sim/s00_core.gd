@@ -159,9 +159,11 @@ func isHole(x, y) -> bool:
 	return false
 func inLot(_x, _y) -> bool: return false
 func invBlk() -> void:
+	_way_out.clear()
 	_blk_cache = null
 	_rgrid_sig = ""
 	_paths.clear()
+	_layout_changed = true
 func blk() -> Dictionary:
 	if _blk_cache != null and _blk_cache.n == S.nid and _blk_cache.r == S.rooms.size() and _blk_cache.i == S.items.size() and _blk_cache.S == S:
 		return _blk_cache.s
@@ -206,6 +208,38 @@ func _room_grid() -> PackedInt32Array:
 	_rgrid_sig = sig
 	return _rgrid
 
+# Where a walk from the entrance can end: 1 = free tile, 2 = furniture beside one, 0 = no way there. The same steps as
+# in path(), over the whole map; worked out when first needed after the grid has changed.
+var _way_out := PackedByteArray()
+func _way_out_grid() -> PackedByteArray:
+	var rg := _room_grid()
+	if _way_out.size() == rg.size(): return _way_out
+	var W: int = S.w
+	var taken := blk()
+	_way_out.resize(rg.size()); _way_out.fill(0)
+	var q := PackedInt32Array([int(S.ent.y) * W + int(S.ent.x)])
+	_way_out[q[0]] = 1
+	var i := 0
+	while i < q.size():
+		var c: int = q[i]; i += 1
+		var x: int = c % W
+		var y: int = c / W
+		for d in DIRS:
+			var nx: int = x + d[0]
+			var ny: int = y + d[1]
+			if nx < 0 or ny < 0 or nx >= W or ny >= S.h: continue
+			var n: int = ny * W + nx
+			if _way_out[n] or _walls[n]: continue
+			if rg[c] != rg[n]:
+				var ra = S.rooms[rg[c]] if rg[c] >= 0 else null
+				var rb = S.rooms[rg[n]] if rg[n] >= 0 else null
+				if not ((ra != null and ra.door.x == x and ra.door.y == y) or (rb != null and rb.door.x == nx and rb.door.y == ny)): continue
+			_way_out[n] = 2 if taken.has(n) else 1
+			if _way_out[n] == 1: q.append(n)
+	return _way_out
+
+# People stand on furniture to water a plant, empty a bin or sit, and furniture can close off a corner of the hall. A
+# route that starts on it goes back only to the side with a way to the entrance: nobody could return from the other one.
 func path(sx, sy, tx, ty, avoid := Rect2i()) -> Variant:
 	sx = int(round(sx)); sy = int(round(sy)); tx = int(tx); ty = int(ty)
 	if sx == tx and sy == ty: return []
@@ -223,6 +257,8 @@ func path(sx, sy, tx, ty, avoid := Rect2i()) -> Variant:
 	var q = PackedInt32Array([sy * W + sx])
 	prev[q[0]] = q[0]
 	var B = blk()
+	var back := PackedByteArray()   # only for a start on furniture that can be reached from the entrance
+	if B.has(q[0]) and _way_out_grid()[q[0]]: back = _way_out
 	var i = 0
 	while i < q.size():
 		var c: int = q[i]; i += 1
@@ -245,6 +281,7 @@ func path(sx, sy, tx, ty, avoid := Rect2i()) -> Variant:
 			if prev[n] >= 0: continue
 			if not cacheable and avoid.has_point(Vector2i(nx, ny)): continue
 			if _walls[n] or ((nx != tx or ny != ty) and B.has(n)): continue
+			if i == 1 and not back.is_empty() and back[n] == 0: continue
 			var ia: int = rg[c]
 			var ib: int = rg[n]
 			if ia != ib:
@@ -413,6 +450,91 @@ func move(e, dt: float, sp := 2.2) -> bool:
 	e.x += dx / d * st
 	e.y += dy / d * st
 	return false
+
+# A route is planned once, so a room or a bench placed over it would be walked through. invBlk() marks every change of
+# the grid and the next update() compares everybody with it:
+# - a route that is blocked now is planned again to the same goal from where the walker stands;
+# - a body under a new wall or bench, or closed off from the entrance by them, steps to the nearest open tile.
+# Nothing else is touched: no random numbers, no new keys, and a route is never just emptied, because an empty path
+# means "arrived" (a patient would be treated across the hall, a leaving one would vanish).
+var _layout_changed := false
+var _settled_blk := {}        # blk() at the last check: what is missing here has been placed since
+var _reach: PackedByteArray   # from the entrance: 1 = free tile, 2 = furniture beside one, 0 = no way there
+
+func _settle_walkers() -> void:
+	_layout_changed = false
+	_flood_from_entrance()
+	for e in S.pats + S.staff:
+		var caught: bool = not e.get("vs") and _no_place(roundi(e.x), roundi(e.y))
+		if caught: _step_to_open(e)
+		if caught or _route_blocked(e.path): e.path = _plan_again(e, e.path)
+		# a cured patient keeps the way out here while celebrating
+		if e.get("react") and not e.get("reactDone") and (caught or _route_blocked(e.react.path)):
+			e.react.path = _plan_again(e, e.react.path)
+	_settled_blk = blk()
+
+# the same steps as in path(), over the whole map
+func _flood_from_entrance() -> void:
+	var rg := _room_grid()
+	var taken := blk()
+	var W: int = S.w
+	_reach = PackedByteArray(); _reach.resize(rg.size())
+	var q := PackedInt32Array([int(S.ent.y) * W + int(S.ent.x)])
+	_reach[q[0]] = 1
+	var i := 0
+	while i < q.size():
+		var c: int = q[i]; i += 1
+		var x: int = c % W
+		var y: int = c / W
+		for d in DIRS:
+			var nx: int = x + d[0]
+			var ny: int = y + d[1]
+			if nx < 0 or ny < 0 or nx >= W or ny >= S.h: continue
+			var n: int = ny * W + nx
+			if _reach[n] or _walls[n]: continue
+			if rg[c] != rg[n] and not (_is_door(rg[c], x, y) or _is_door(rg[n], nx, ny)): continue
+			_reach[n] = 2 if taken.has(n) else 1
+			if _reach[n] == 1: q.append(n)
+
+func _is_door(room_index: int, x: int, y: int) -> bool:
+	return room_index >= 0 and S.rooms[room_index].door.x == x and S.rooms[room_index].door.y == y
+
+# Furniture counts only in the hall and only when it is new: a janitor stands on the tile of the bin he empties, and
+# the spots of a room may lie on its own beds and chairs.
+func _no_place(x: int, y: int) -> bool:
+	if x < 0 or y < 0 or x >= S.w or y >= S.h: return false
+	var k: int = y * S.w + x
+	if _rgrid[k] >= 0: return _walls[k] != 0
+	return _reach[k] == 0 or (_reach[k] == 2 and not _settled_blk.has(k))
+
+func _route_blocked(route: Array) -> bool:
+	for i in route.size():
+		var n = route[i]
+		if _no_place(n.x, n.y) or (i < route.size() - 1 and blk().has(int(n.y) * S.w + int(n.x))): return true
+	return false
+
+func _plan_again(e, route: Array) -> Array:
+	if route.is_empty(): return route
+	var goal: Dictionary = route.back()
+	if _no_place(goal.x, goal.y): goal = _nearest_open(goal.x, goal.y)
+	var found = path(e.x, e.y, goal.x, goal.y)
+	return found if found != null else route
+
+func _step_to_open(e) -> void:
+	var spot := _nearest_open(e.x, e.y)
+	e.x = float(spot.x); e.y = float(spot.y)
+	e.v = 0.0
+
+# the nearest free tile with a way to the entrance, the hall first if it is as near as the inside of a room
+func _nearest_open(x: float, y: float) -> Dictionary:
+	var best := []
+	for k in _reach.size():
+		if _reach[k] != 1: continue
+		var tx: int = k % int(S.w)
+		var ty: int = k / int(S.w)
+		var spot := [hyp(tx - x, ty - y), int(_rgrid[k] >= 0), tx, ty]
+		if best.is_empty() or spot < best: best = spot
+	return {"x": best[2], "y": best[3]}
 
 # ---------- patients ----------
 func spawnPatient() -> Variant:
@@ -1147,6 +1269,7 @@ func _refresh_walker(_entity) -> void: pass
 func _forget_walker(_entity) -> void: pass
 
 func update(dt: float) -> void:
+	if _layout_changed: _settle_walkers()
 	S.t += dt
 	var nd = int(floor(S.t / DAY))
 	if nd != S.day:
@@ -1461,6 +1584,7 @@ func load_state(st: Dictionary) -> void:
 		if s.type == "handyman":
 			s.task = null; s.state = "idle"
 	after_load()
+	_settled_blk = blk()   # furniture that came with the save is not new: a patient gets up from his bench as usual
 	msg("📂 Игра загружена")
 
 func after_load() -> void: pass

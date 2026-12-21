@@ -96,7 +96,8 @@ func v42FindJob(s) -> Variant:
 				if not is_same(h, s) and h.type == "handyman" and h.get("task") and is_same(h.task.o, o) and h.state == "goto": hm = h; break
 		if not (hm and hyp(x - hm.x, y - hm.y) > hyp(x - s.x, y - s.y) + 1) and v42Claimed(o, s): return
 		var d: float = hyp(x - s.x, y - s.y) - w
-		if d < acc.bd:
+		# litter in a closed corner must not keep him from the rest
+		if d < acc.bd and v42Way(s, x, y) != null:
 			acc.bd = d; acc.best = {"k": k, "o": o, "x": x, "y": y}
 	for l in S.litter: c.call(int(round(l.x)), int(round(l.y)), "clean", l, 7.0 * (Sim.Hygiene.litter_weight(l) - 1.0))
 	for r in S.rooms:
@@ -108,11 +109,20 @@ func v42FindJob(s) -> Variant:
 		if it.type == "plant" and gnum(it, "water", 100) < 50: c.call(it.x, it.y, "water", it)
 	return acc.best
 
-func v42Goal(s, j) -> bool:
-	if goTo(s, j.x, j.y): return true
+# to the tile itself or else to one beside it
+func v42Way(s, x, y) -> Variant:
+	var p = path(s.x, s.y, x, y)
+	if p != null: return p
 	for d in [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]:
-		if walk(j.x + d[0], j.y + d[1]) and goTo(s, j.x + d[0], j.y + d[1]): return true
-	return false
+		if walk(x + d[0], y + d[1]):
+			p = path(s.x, s.y, x + d[0], y + d[1])
+			if p != null: return p
+	return null
+
+func v42Goal(s, j) -> bool:
+	var p = v42Way(s, j.x, j.y)
+	s.path = p if p != null else []
+	return p != null
 
 func v43Steal(o, me) -> void:
 	for h in S.staff:

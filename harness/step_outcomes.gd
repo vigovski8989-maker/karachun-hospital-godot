@@ -15,6 +15,7 @@ func _init() -> void:
 		if a.begins_with("--") and a.contains("="):
 			var kv = a.substr(2).split("=")
 			args[kv[0]] = kv[1]
+	Sim.smooth_corners = args.get("corners", "") != "old"   # --corners=old: stop and turn on every corner
 	var lv := int(args.get("lv", "1")) - 1
 	var sd := int(args.get("seed", "1"))
 	var mode := str(args.get("mode", "fixed"))

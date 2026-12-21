@@ -38,7 +38,11 @@ godot --headless --path . -s res://harness/run_levels.gd -- --smoke --days=10 --
 
 Проверки новых пациентов, лечения и сохранений: `godot --headless --path . -s res://harness/check_patients.gd`.
 
+Проверки закрытых углов холла (уборщик, встав на растение или урну, не уходит туда, откуда нет пути ко входу): `godot --headless --path . -s res://harness/check_closed_corner.gd`.
+
 Проверки движения, паузы и обхода мебели на ×1/×2/×4: `godot --headless --path . -s res://harness/check_motion.gd`.
+
+Проверки стройки поверх чужих маршрутов (никто не проходит сквозь новые стены): `godot --headless --path . -s res://harness/check_build_over_walkers.gd`.
 
 Проверки резервного сохранения, паузы, очередей, интерфейса и победы после загрузки контрольных сценариев на уровнях 1 и 12: `godot --headless --path . -s res://harness/check_review.gd`.
 

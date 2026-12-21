@@ -1,5 +1,5 @@
 # Body layer (replaces the render-coupled gait gates of r3d.js 45.x with a headless model, so the harness covers it):
-# - bodies have yaw + speed; they accelerate/decelerate, slow down in corners and turn in place for sharp turns (no sliding)
+# - bodies have yaw + speed; they accelerate/decelerate, round corners on an arc and turn in place for U-turns (no sliding)
 # - arrival gate: sitting/lying starts only after the body has turned to the seat direction
 # - courtesy wait: a walker yields to a body standing right in front of it (limited time, avoids deadlocks)
 # - waiting spots never stack two standing patients on one tile
@@ -16,6 +16,12 @@ const PAT_VMAX := 1.45
 const STAFF_VMAX := 1.7
 const REACT_T := 2.75
 const PERSONAL := 0.62       # metres
+# Corners of 18°..100° are walked on an arc. It starts and ends CORNER_T before and after the corner point, so it never
+# leaves the corner tile. smooth_corners = false is the old way: stop on the point, turn on the spot, start again.
+const CORNER_T := 0.4
+const CORNER_MIN_COS := -0.17
+const CORNER_ACC := 1.6      # sideways m/s² on the arc: 0.8 m/s round a right angle
+static var smooth_corners := true
 
 const WALKER_CELL := 1.0
 var _walker_cells := {}
@@ -52,16 +58,23 @@ func move(e, dt: float, sp := 2.2) -> bool:
 		e.x = float(n.x); e.y = float(n.y)
 		e.path.pop_front()
 		return _arrived(e)
+	if smooth_corners and d <= CORNER_T + 1e-4 and _round_corner(e, n, vmax, dt): return false
 	var goal = atan2(dx, dy)
 	var err = angd(goal, e.yaw)
 	e.dir = (0 if dx > 0 else 2) if absf(dx) >= absf(dy) else (1 if dy > 0 else 3)
 	# Brake towards the next sharp corner, not just the end of the whole route.
 	var sharp_corner := false
+	var arc_speed := 0.0   # > 0: the corner ahead will be rounded at this speed
 	if e.path.size() > 1:
 		var nx: float = e.path[1].x - n.x
 		var ny: float = e.path[1].y - n.y
 		var span := hyp(nx, ny)
-		sharp_corner = span > 1e-5 and (dx * nx + dy * ny) / (d * span) < CORNER_DOT
+		if span > 1e-5:
+			var bend: float = (dx * nx + dy * ny) / (d * span)
+			sharp_corner = bend < CORNER_DOT
+			if smooth_corners and d > CORNER_T + 1e-4 and span >= CORNER_T and bend >= CORNER_MIN_COS and bend < cos(WALK_ANGLE):
+				sharp_corner = false
+				arc_speed = _arc_speed(CORNER_T / tan(acos(bend) * .5), vmax)
 	var rem = d
 	if not sharp_corner:
 		var last = n
@@ -78,6 +91,7 @@ func move(e, dt: float, sp := 2.2) -> bool:
 		e.v = move_toward(e.v, 0.0, DEC * dt)
 		return false
 	var target = maxf(0.12, minf(vmax, sqrt(2.0 * DEC * rem)))
+	if arc_speed > 0.0: target = minf(vmax, sqrt(arc_speed * arc_speed + 2.0 * DEC * (d - CORNER_T)))
 	# courtesy wait: someone standing right ahead
 	if target > 0 and _blocked_ahead(e, goal):
 		e.yw = gnum(e, "yw", 0.0) + dt
@@ -88,6 +102,11 @@ func move(e, dt: float, sp := 2.2) -> bool:
 	else: e.v = maxf(target, e.v - DEC * 1.6 * dt)
 	var st: float = e.v * dt
 	if st <= 0.0: return false
+	if arc_speed > 0.0 and st >= d - CORNER_T:
+		e.x += dx / d * (d - CORNER_T)
+		e.y += dy / d * (d - CORNER_T)
+		_round_corner(e, n, vmax, dt, st - (d - CORNER_T))
+		return false
 	if d <= st:
 		e.x = float(n.x); e.y = float(n.y)
 		e.path.pop_front()
@@ -96,6 +115,62 @@ func move(e, dt: float, sp := 2.2) -> bool:
 	e.x += dx / d * st
 	e.y += dy / d * st
 	return false
+
+func _arc_speed(r: float, vmax: float) -> float:
+	return minf(vmax, minf(sqrt(CORNER_ACC * r), TURN_W * r))
+
+# One update on the arc round the corner n. The circle that touches both the heading ray and the outgoing leg is the same
+# from every point of the arc, so it is worked out from the pose each time: nothing to store in saves, nothing to clean up
+# when the route changes halfway. Returns false if the body is not set for an arc (the caller then walks to the point).
+func _round_corner(e, n, vmax: float, dt: float, st := -1.0) -> bool:
+	if e.path.size() < 2: return false
+	var wx: float = e.path[1].x - n.x
+	var wy: float = e.path[1].y - n.y
+	var span: float = hyp(wx, wy)
+	if span < CORNER_T: return false
+	wx /= span
+	wy /= span
+	var out := atan2(wx, wy)
+	var yaw: float = e.yaw
+	var left := angd(out, yaw)
+	if absf(left) < 1e-3 or cos(left) < CORNER_MIN_COS: return false
+	var hx := sin(yaw)
+	var hy := cos(yaw)
+	var px: float = n.x - e.x
+	var py: float = n.y - e.y
+	var cross := hx * wy - hy * wx
+	var ahead := (px * wy - py * wx) / cross   # along the heading to the outgoing line
+	var past := (px * hy - py * hx) / cross    # from the corner point to that crossing
+	if ahead < 1e-4 or past < -1e-4 or ahead + past > CORNER_T + 2e-4: return false
+	var r := ahead / tan(absf(left) * .5)
+	e.turning = false
+	if st < 0.0:
+		var target := _arc_speed(r, vmax)
+		if _blocked_ahead(e, yaw):
+			e.yw = gnum(e, "yw", 0.0) + dt
+			if e.yw < 1.6: target = 0.0
+		else:
+			e.yw = 0.0
+		if e.v < target: e.v = minf(target, e.v + ACC * dt)
+		else: e.v = maxf(target, e.v - DEC * 1.6 * dt)
+		st = e.v * dt
+	var bent := st / r
+	if bent >= absf(left) - .01:
+		var on := ahead + past + maxf(0.0, st - r * absf(left))
+		e.x = n.x + wx * on
+		e.y = n.y + wy * on
+		e.yaw = out
+		e.path.pop_front()
+	else:
+		var signed_r := r * signf(left)
+		var to := yaw + bent * signf(left)
+		e.x += signed_r * (cos(yaw) - cos(to))
+		e.y += signed_r * (sin(to) - sin(yaw))
+		e.yaw = wrapf(to, -PI, PI)
+		wx = sin(to)
+		wy = cos(to)
+	e.dir = (0 if wx > 0 else 2) if absf(wx) >= absf(wy) else (1 if wy > 0 else 3)
+	return true
 
 func _arrived(e) -> bool:
 	return e.path.is_empty()

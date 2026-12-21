@@ -26,7 +26,25 @@ static var pose_refreshes := 0   # running count, read by harness/perf_probe.gd
 # scaled by the model's size: a 0.93-scale patient has 7 % shorter strides. false = the old per-branch
 # constants (A/B in harness/perf_probe.gd --nogait=1).
 static var gait_match := true
+# Plan 1.8: the view walk keeps up with the sim body (its speed, not a fixed 1.5 m/s), and a hurrying body runs
+# without breaking off: Jog_Fwd from 1.9 m/s, back to Walk below 1.6 m/s, held at least RUN_HOLD. false = the old
+# follow, where the figure of a 2.2 m/s body fell behind and switched to Walk after about 18 frames.
+static var follow_body := true
+const RUN_ON := 1.9
+const RUN_OFF := 1.6
+const RUN_HOLD := 0.56   # game seconds, ~1 s at x1
+var _running := false
+var _run_t := 0.0
+# Plan 1.9: a figure is never left behind its sim body. A spot beside furniture is picked among tiles that can be
+# reached from the entrance, the loose group outside is offset only at its own waiting place, and a figure without a
+# route for LOST_WAIT leaves the closed corner straight over the furniture. false = the old behaviour (A/B).
+static var free_figures := true
+const LOST_WAIT := 0.6   # game seconds, ~1 s at x1
+var _lost_t := 0.0
+var _nav_escape := false
+var _nav_exit := Vector3.INF
 const JOG_SPEED := 2.6     # m/s of Jog_Fwd at scale 1 (not verified: its feet don't read as planted; Walk measured 0.98)
+static var jog_speed := JOG_SPEED   # what the gait match divides by; harness/motion_reel.gd --jogspeed tries others
 # Frame-rate independent smoothing: the share of the remaining gap to close in gdt seconds of game time.
 # The old per-frame forms (minf(1, gdt * k + c)) turned faster at high frame rates and slower at 30 FPS;
 # each rate below reproduces the old factor at 60 FPS and x1 (gdt = 1/60 * 0.56).
@@ -319,6 +337,10 @@ var stoop := 0.0
 var head_k := 1.0
 var cloth_tex: Texture2D
 var cue := {}   # DisCue state (0.9.6)
+# Symptom clock: seconds as they run at x1, advanced by game time, so gestures stop on pause and run 4x as fast at x4
+# like the clips; at x1 they keep the pace they had on the real clock.
+const X1_PACE := 0.56   # GameMain.GAME_PACE: game seconds per real second at x1
+var cue_t := 0.0
 func set_look(tone: Color, shoe: Color, dis: String) -> void:
 	dis_k = dis
 	for m in skin_mats:
@@ -610,11 +632,35 @@ static var _bed_sides = {}
 
 # a body standing on a solid item tile (sofa / desk after getting up, or a path that ends on the item): move to the
 # closest free floor tile in the same room (prefer where we came from)
+# the figure's tile, or one beside it (a seat it has just left), is connected to the entrance
+static func _can_get_out(view, at: Vector3) -> bool:
+	var t := _tile_at(at)
+	for o in [Vector2i.ZERO, Vector2i.RIGHT, Vector2i.LEFT, Vector2i.DOWN, Vector2i.UP]:
+		if view.nav_open(t.x + o.x, t.y + o.y): return true
+	return false
+
+# centre of the closest tile connected to the entrance, INF if there is none within four tiles; a tile of the same room
+# goes first, so that nobody leaves a corner through the wall
+static func _nearest_open(view, at: Vector3) -> Vector3:
+	var t := _tile_at(at)
+	var room = view.sim.roomAt(t.x, t.y)
+	var best := Vector3.INF
+	var bd := INF
+	for z in range(t.y - 4, t.y + 5):
+		for x in range(t.x - 4, t.x + 5):
+			if not view.nav_open(x, z): continue
+			var c := Vector3(x + .5, at.y, z + .5)
+			var d := c.distance_squared_to(at)
+			if not is_same(view.sim.roomAt(x, z), room): d += 1000.0
+			if d < bd: bd = d; best = c
+	return best
+
 func _nearest_free(sim, view, pos: Vector3, prefer) -> Vector3:
 	var r0 = sim.roomAt(int(floor(pos.x)), int(floor(pos.z)))
 	var best = pos
 	var bd = 1e9
 	var cx = int(floor(pos.x)); var cz = int(floor(pos.z))
+	var only_open: bool = free_figures and _can_get_out(view, nav_pos if nav_pos != null else position - sep_off)
 	for dz in range(-2, 3):
 		for dx in range(-2, 3):
 			var x = cx + dx; var z = cz + dz
@@ -627,6 +673,7 @@ func _nearest_free(sim, view, pos: Vector3, prefer) -> Vector3:
 			var q = Vector3(clampf(pos.x, x + .3, x + .7), 0, clampf(pos.z, z + .3, z + .7))
 			var d = q.distance_to(pos) + (0.0 if sim.roomAt(x, z) == r0 else 1.5)
 			if prefer != null: d += 0.35 * q.distance_to(prefer)
+			if only_open and not view.nav_open(x, z): d += 100.0   # a closed corner: only if there is nothing else
 			if d < bd: bd = d; best = q
 	return best
 var _vs_pts = []
@@ -828,6 +875,22 @@ func badge_tick(alive: bool, zoom := 24.0) -> void:
 	badge.modulate.a = a
 	badge.global_position = head_world() + Vector3(0, 0.22 + 0.1 * head_scale * head_k, 0)
 
+# its waiting place is in the row outside the entrance and it is there (or moving up by one place), not walking past
+static func _waits_outside(sim, e: Dictionary) -> bool:
+	return float(e.wsp.y) >= float(sim.S.h - 1) - 0.01 and Vector2(float(e.x) - float(e.wsp.x), float(e.y) - float(e.wsp.y)).length() < 1.6
+
+# Run clip for a walking body at sim speed v (m/s of game time), with the on / off gap and the hold of plan 1.8
+func _run_on(v: float, gdt: float) -> bool:
+	if not follow_body: return v > RUN_ON
+	if not _running:
+		if v > RUN_ON:
+			_running = true
+			_run_t = 0.0
+	else:
+		_run_t += gdt
+		if v < RUN_OFF and _run_t >= RUN_HOLD: _running = false
+	return _running
+
 func is_fixed() -> bool:
 	return (seated or lab_sit) and (_seat_w > 0.3 or lie_k > 0.05)
 # view-only walk (lab nurse goes round the counter): sim position stays at the staff spot
@@ -940,7 +1003,7 @@ func _nav_plan(view, a: Vector3, b: Vector3) -> Array:
 		out.append(pts[far]); cur = pts[far]; j = far + 1
 	return out
 
-func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false) -> Vector3:
+func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false, body_v := 0.0) -> Vector3:
 	var gt := _tile_at(desired)
 	if sim != null and view.item_at_tile(gt.x, gt.y) != null and view.nav_blocked(gt.x, gt.y):
 		var dy = desired.y
@@ -949,6 +1012,8 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false) -> Vect
 	if nav_pos == null:
 		nav_pos = position - sep_off; nav_pos.y = desired.y
 		nav_replan = 0.0
+		_nav_escape = false
+		_lost_t = 0.0
 	_nav_yaw = INF
 	_nav_turning = false
 	if gdt <= 0.0: return nav_pos
@@ -960,6 +1025,18 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false) -> Vect
 		nav_replan -= gdt
 		return nav_pos
 	_nav_rest_ok = false
+	if _nav_escape:
+		var out := Vector3(_nav_exit.x - nav_pos.x, 0, _nav_exit.z - nav_pos.z)
+		var stride_out := minf(out.length(), 1.5 * gdt)
+		if out.length() > .0001:
+			if face_travel: _nav_yaw = rotate_toward(rotation.y, atan2(out.x, out.z), Sim.TURN_W * gdt)
+			nav_pos += out.normalized() * stride_out
+		if out.length() - stride_out < .001:
+			_nav_escape = false
+			nav_pts.clear()
+			nav_replan = 0.0
+		nav_pos.y = desired.y
+		return nav_pos
 	var d: float = nav_pos.distance_to(desired)
 	var here := _tile_at(nav_pos)
 	nav_replan -= gdt
@@ -968,7 +1045,14 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false) -> Vect
 		nav_goal = gt
 	elif gt != nav_goal or nav_replan <= 0.0:
 		nav_pts = _nav_plan(view, nav_pos, desired); nav_goal = gt; nav_replan = 0.4
-	var left = (1.5 + clampf(d - 0.4, 0.0, 1.5)) * gdt
+	if free_figures and sim != null:
+		_lost_t = _lost_t + gdt if nav_pts.is_empty() and d > .6 and view.nav_open(gt.x, gt.y) else 0.0
+		if _lost_t > LOST_WAIT:
+			_lost_t = 0.0
+			_nav_exit = _nearest_open(view, nav_pos)
+			if not _nav_exit.is_finite(): _nav_exit = desired
+			_nav_escape = true
+	var left = (maxf(1.5, body_v) + clampf(d - 0.4, 0.0, 1.5)) * gdt
 	while left > 0.0 and not nav_pts.is_empty():
 		var nx: Vector3 = nav_pts[0]
 		var dv: Vector3 = nx - nav_pos
@@ -1311,6 +1395,7 @@ func _align_plain_chair(cushion: Vector3, weight: float) -> void:
 	model.position += adjustment.limit_length(.24) * weight
 
 func sync(sim, e: Dictionary, gdt: float, view) -> void:
+	cue_t += maxf(gdt, 0.0) / X1_PACE
 	var tgt = Vector3(float(e.x) + 0.5, 0.0, float(e.y) + 0.5)
 	var yaw: float = e.get("yaw", 0.0)
 	var anim = "Idle"
@@ -1321,6 +1406,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	var vs = e.get("vs")
 	cue_vs = vs
 	var moving = e.get("path") != null and e.path.size() > 0 and v > 0.03 and not e.get("turning", false)
+	if not moving and not e.get("turning", false): _running = false   # a stop ends the run (turning on the spot keeps it)
 	var want_lie = 0.0
 	var lie_h = 0.61
 	var hs_target = 1.0
@@ -1528,9 +1614,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	elif e.get("oa") or e.get("wash"):
 		anim = "Interact"
 	elif moving:
-		anim = "Walk"
-		if v > 1.9: anim = "Jog_Fwd"
-		spd = clampf(v / (WALK_SPEED if anim != "Jog_Fwd" else 2.6), 0.35, 1.8)
+		anim = "Jog_Fwd" if _run_on(v, gdt) else "Walk"
+		spd = clampf(v / (WALK_SPEED if anim != "Jog_Fwd" else jog_speed), 0.35, 1.8)
 	elif e.get("turning"):
 		anim = "Walk"; spd = 0.5
 	elif is_staff and e.get("mop"):
@@ -1824,8 +1909,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	else:
 		model.rotation.x = 0.0
 		model.position = Vector3(0, _gy, 0)
-	if dis_k == "rubberknee" and moving and lie_k < .05: model.position.y += absf(sin(Time.get_ticks_msec() * .009)) * .1
-	if dis_k == "jellyspine" and lie_k < .05: model.rotation.z = sin(Time.get_ticks_msec() * .006) * .07
+	if dis_k == "rubberknee" and moving and lie_k < .05: model.position.y += absf(sin(cue_t * 9.0)) * .1
+	if dis_k == "jellyspine" and lie_k < .05: model.rotation.z = sin(cue_t * 6.0) * .07
 	model.position.y += moon_stomp
 	# 0.9.7: people standing in the reception line face the desk
 	if not is_staff and vs == null and st == "queue" and not moving and e.get("wsp") != null and e.get("dir") != null:
@@ -1877,12 +1962,17 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		if vw_pos != null: tgt = vw_pos
 	# 0.9.7: reception overflow waits outside the entrance as a loose group, not a row on the facade line
 	var lw = Vector3.ZERO
-	if not is_staff and vs == null and st == "queue" and e.get("wsp") != null and float(e.y) >= float(sim.S.h - 1) - 0.01:
+	if not is_staff and vs == null and st == "queue" and e.get("wsp") != null and float(e.y) >= float(sim.S.h - 1) - 0.01 \
+			and (not free_figures or _waits_outside(sim, e)):
 		var hsh = (eid * 2654435761) % 1000
 		lw = Vector3((float(hsh % 10) / 9.0 - 0.5) * 0.7, 0, 0.5 + float(hsh / 10 % 10) / 9.0 * 1.6)
 		if absi(floori(tgt.x) - int(sim.S.ent.x)) == 2: lw.z = .25 # stop before the entrance planters
 	loose_off = loose_off.lerp(lw, ease_k(gdt, 1.5))
-	tgt += loose_off
+	if free_figures and view:
+		var loose_t := _tile_at(tgt + loose_off)
+		if not view.nav_blocked(loose_t.x, loose_t.y): tgt += loose_off
+	else:
+		tgt += loose_off
 	if not want_mop and mop_face != Vector3.INF:
 		mop_face = Vector3.INF
 		mop_stand = Vector3.INF
@@ -1892,26 +1982,32 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		mop_phase = 0.0
 	# 0.9.9: shared visual collision layer: the body follows the sim position but never cuts through furniture
 	if want_mop:
+		_nav_escape = false
 		nav_pos = tgt
 		nav_pts.clear()
 		nav_replan = 0.0
 	elif vs == null and not wc_gesture and lie_k < 0.05 and vw_pos == null and st not in ["dead", "ambulance_walkout", "stretcher", "partner_board"] and view and e.get("body") == null:
 		var normal_walk: bool = st != "treat" and not e.get("oa") and not e.get("wash")
 		var from: Vector3 = nav_pos if nav_pos != null else position - sep_off
-		var np = _nav(sim, view, tgt, gdt, normal_walk)
+		var np = _nav(sim, view, tgt, gdt, normal_walk, v if follow_body and moving else 0.0)
 		var step: float = Vector2(np.x - from.x, np.z - from.z).length()
 		if normal_walk and not is_inf(_nav_yaw):
 			yaw = _nav_yaw
 			if _nav_turning and step < .001:
 				anim = "Walk"; spd = .5
 			elif step > .003 and (np.distance_to(tgt) > .12 or not moving):
-				anim = "Walk"
-				spd = clampf(step / maxf(.001, gdt * WALK_SPEED), .35, 1.8)
+				if follow_body and moving and _running:
+					anim = "Jog_Fwd"
+					spd = clampf(step / maxf(.001, gdt * jog_speed), .5, 1.6)
+				else:
+					anim = "Walk"
+					spd = clampf(step / maxf(.001, gdt * WALK_SPEED), .35, 1.8)
 		elif normal_walk and moving and step < .001:
 			anim = "Idle"
 		tgt = np
 	else:
 		nav_pos = null; nav_pts = []
+		_nav_escape = false
 	if gdt > 0.0001: vel = vel.lerp((tgt - _prev_tgt) / gdt, ease_k(gdt, 8.3)) if _prev_tgt != Vector3.INF else Vector3.ZERO
 	# Body travel speed for the walk clip, m/s of game time; -1 = unknown (first pose, re-shown, a jump).
 	# This frame's target travel (no lag at a start or a stop) plus what world_view._separate added on
@@ -1986,7 +2082,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			if _gait_v > .1:
 				var size_k: float = model.scale.x if model else 1.0
 				if anim == "Walk": spd = clampf(_gait_v / (WALK_SPEED * size_k), .35, 2.3)
-				else: spd = clampf(_gait_v / (JOG_SPEED * size_k), .5, 1.6)
+				else: spd = clampf(_gait_v / (jog_speed * size_k), .5, 1.6)
 		else:
 			_gait_v = -1.0
 	play(anim, spd, .25 if has_previous_pose else 0.)
