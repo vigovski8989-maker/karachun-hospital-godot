@@ -46,6 +46,11 @@ func _run() -> void:
 	for level in [1, 11]: _check_townsfolk(level)
 	_check_bench_reservation()
 	_check_delayed_seating()
+	_check_bed("ward", 1)
+	_check_bed("ward", 1, true)
+	_check_bed("diag", 4)
+	for moment in [["down", 1.3], ["sat", 0.0], ["up", 1.0]]: _check_bed_seen_late(moment[0], moment[1])
+	for late in [false, true]: _check_blood_draw(late)
 	for fps in [30, 60]:
 		for speed in [1, 2, 4]: _check_avoidance(speed, fps)
 	await process_frame
@@ -591,6 +596,172 @@ func _check_delayed_seating() -> void:
 		if e.vs.ph == "sat" and p._seat_w < .05: delayed = true
 	_check(delayed and p._seat_w == 1.0, "a delayed bench approach finishes after the sim seat timer")
 	_check(not snapped and not entered_tile_early, "bench approach detours and doesn't teleport into furniture")
+	view.queue_free()
+
+# a room with a patient at its door and its nurse on duty, nobody else about
+func _room_with(type: String) -> Array:
+	var sim := _sim()
+	var room: Dictionary = sim.makeRoom(type, 8, 8, 7, 7, 0)
+	sim.S.rooms.append(room)
+	sim.invBlk()
+	sim.S.money = 1e5
+	var nurse: Dictionary = sim.hire("nurse", 0)
+	var post: Dictionary = sim.spotStaff(room)
+	nurse.merge({"x": float(post.x), "y": float(post.y), "room": room.id, "state": "work", "path": [], "vs": null, "yaw": 0.0}, true)
+	var p: Dictionary = sim.spawnPatient()
+	var door: Dictionary = sim.doorOut(room)
+	p.merge({"x": float(door.x), "y": float(door.y), "room": room.id, "need": type, "state": "enter", "yaw": 0.0}, true)
+	room.busy = p.id
+	var spot: Dictionary = sim.spotPatient(room)
+	_check(sim.goTo(p, spot.x, spot.y), type + ": the patient can walk to his place")
+	return [sim, p, nurse, spot, _view(sim)]
+
+# the sim's side of a stay in bed: in from the door, down, up again after `hold` s, back to the door; true at the door
+func _bed_stay(sim: Sim, p: Dictionary, spot: Dictionary, gdt: float, hold := 0.0) -> bool:
+	if p.state == "enter":
+		if sim.move(p, gdt):
+			p.state = "treat"; p.dir = spot.dir
+			sim.takeSeat(p, spot)
+	elif p.state == "treat":
+		sim.tickVs(p, gdt)
+		if p.vs and p.vs.ph == "sat":
+			p.held = float(p.get("held", 0.0)) + gdt
+			if p.held > hold: sim.leaveSeat(p)
+		if not p.vs:
+			p.state = "leave"
+			var door: Dictionary = sim.doorOut(sim.room_by_id(p.room))
+			sim.goTo(p, door.x, door.y)
+	else: return sim.move(p, gdt)
+	return false
+
+# To a bed and back, the nurse standing in the way: the body looks where it goes, its back turns to the mattress only at
+# the edge, nothing jumps, it lies down even when the sim wants it up again at once, and afterwards it does not stand by
+# the bed for long: it is with its sim before that reaches the door.
+func _check_bed(type: String, speed: int, alone := false) -> void:
+	var set_up := _room_with(type)
+	var sim: Sim = set_up[0]
+	var p: Dictionary = set_up[1]
+	var view: WorldView = set_up[4]
+	var label := "%s at x%d%s: " % [type, speed, " without a nurse" if alone else ""]
+	if alone: sim.S.staff.erase(set_up[2])
+	var gdt := FRAME * .56 * speed
+	view.sync(0.0)
+	var pp: CharPuppet = view.puppets[p.id]
+	p.t = 60.0; p.tT = 60.0
+	var travel := 0.0
+	var ahead := 0.0
+	var backwards := 0.0
+	var jump := 0.0
+	var spin := 0.0
+	var lay := 0.0
+	var stood := 0.0
+	var out := false
+	for frame in int(40.0 / gdt):
+		out = _bed_stay(sim, p, set_up[3], gdt)
+		if out: break
+		var was := pp.position
+		var yaw := pp.rotation.y
+		var shifted: Vector3 = pp.sep_off
+		view.sync(gdt)
+		var step := (pp.position - was) * Vector3(1, 0, 1)
+		jump = maxf(jump, step.length() / gdt)
+		spin = maxf(spin, absf(angle_difference(yaw, pp.rotation.y)) / gdt)
+		lay = maxf(lay, pp.lie_k)
+		if p.state == "enter" or pp._seat_w > .0 or pp.lie_k > .0: continue
+		step -= pp.sep_off - shifted   # what the nurse pushes him aside is not his walk
+		if step.length() < .2 * gdt:
+			if p.state == "leave": stood += gdt
+			continue
+		var look := step.normalized().dot(Vector3(sin(pp.rotation.y), 0, cos(pp.rotation.y)))
+		travel += step.length()
+		ahead += look * step.length()
+		if look < -.5: backwards += step.length()
+	var gap := Vector2(pp.position.x - float(p.x) - .5, pp.position.z - float(p.y) - .5).length()
+	print("  %swalked %.2f m, %.2f of it ahead, %.2f m backwards, top speed %.1f m/s, turns %.1f rad/s; stands %.1f s after the bed, %.2f m from his sim at the door" % [
+		label, travel, ahead / maxf(travel, .01), backwards, jump, spin, stood, gap])
+	_check(out and gap < .4, label + "he leaves the room with his sim (%.2f m apart)" % gap)
+	_check(stood < .9, label + "he does not stand by the bed for long (%.1f s)" % stood)
+	_check(lay == 1.0, label + "he lies down before he gets up again")
+	_check(p.state == "leave" and pp.lie_k == 0.0, label + "he is up and leaving")
+	_check(travel > 2.0 and ahead / travel > .85 and backwards < .1, label + "the body looks where it walks (%.2f ahead, %.2f m backwards)" % [ahead / maxf(travel, .01), backwards])
+	_check(jump < 3.6 and spin < Sim.TURN_W * 1.3, label + "no jump or snap on the way (%.1f m/s, %.1f rad/s)" % [jump, spin])
+	view.queue_free()
+
+# The camera comes to the ward in the middle of it: he is drawn by his bed or on it, does not walk in from the door again,
+# and from there it all goes on without a jump.
+func _check_bed_seen_late(ph: String, clock: float) -> void:
+	var set_up := _room_with("ward")
+	var sim: Sim = set_up[0]
+	var p: Dictionary = set_up[1]
+	var view: WorldView = set_up[4]
+	var label := "bed first seen at %s %.1f s: " % [ph, clock]
+	var gdt := FRAME * .56
+	p.t = 60.0; p.tT = 60.0
+	while not (p.vs and p.vs.ph == ph and p.vs.t >= clock): _bed_stay(sim, p, set_up[3], gdt, .5)
+	view.sync(0.0)
+	var pp: CharPuppet = view.puppets[p.id]
+	view.sync(gdt)
+	var bed = pp._bed_of(view, p.vs.sp).piv.position
+	var from_bed := Vector2(pp.position.x - bed.x, pp.position.z - bed.z).length()
+	var lie: float = pp.lie_k
+	var jump := 0.0
+	var out := false
+	for frame in int(20.0 / gdt):
+		out = _bed_stay(sim, p, set_up[3], gdt, .5)
+		if out: break
+		var was := pp.position
+		view.sync(gdt)
+		jump = maxf(jump, ((pp.position - was) * Vector3(1, 0, 1)).length() / gdt)
+	var gap := Vector2(pp.position.x - float(p.x) - .5, pp.position.z - float(p.y) - .5).length()
+	print("  %sdrawn %.2f m from the middle of the bed, lying %.2f, top speed %.1f m/s, %.2f m from his sim at the door" % [label, from_bed, lie, jump, gap])
+	_check(from_bed < 1.2 and (ph != "sat" or lie == 1.0), label + "he is drawn by the bed or on it (%.2f m, lying %.2f)" % [from_bed, lie])
+	_check(jump < 3.6, label + "no jump afterwards (%.1f m/s)" % jump)
+	_check(out and gap < .4, label + "he leaves the room with his sim (%.2f m apart)" % gap)
+	view.queue_free()
+
+# The lab nurse goes round the patient, not through him; while he is still walking in she waits clear of his way.
+func _check_blood_draw(late: bool) -> void:
+	var set_up := _room_with("lab")
+	var sim: Sim = set_up[0]
+	var p: Dictionary = set_up[1]
+	var nurse: Dictionary = set_up[2]
+	var spot: Dictionary = set_up[3]
+	var view: WorldView = set_up[4]
+	var label := "blood draw, %s: " % ("he is already seated" if late else "from the door")
+	var gdt := FRAME * .56
+	p.tT = 7.0; p.t = 7.0
+	if late:
+		p.x = float(spot.x); p.y = float(spot.y); p.path = []
+		p.state = "treat"; p.dir = spot.dir; p.yaw = sim.dirYaw(spot.dir); p.t = 5.6
+		sim.S.staff.erase(nurse)
+		for i in 60: view.sync(gdt)   # the camera comes to the lab in the middle of it: his arm is on the counter
+		sim.S.staff.append(nurse)
+	view.sync(0.0)
+	var pp: CharPuppet = view.puppets[p.id]
+	var np: CharPuppet = view.puppets[nurse.id]
+	var nearest := INF
+	var pushed := 0.0
+	var at_arm := INF
+	while p.t > 0.0:
+		if p.state == "enter":
+			if sim.move(p, gdt): p.state = "treat"; p.dir = spot.dir
+		else:
+			p.t -= gdt
+			sim.body_tick(p, gdt)
+		view.sync(gdt)
+		pushed = maxf(pushed, pp.sep_off.length())
+		if pp._seat_w < .5: continue
+		var n: Vector3 = np.skel.to_global(np.skel.get_bone_global_pose(np.skel.find_bone("pelvis")).origin)
+		for bone in ["pelvis", "calf_l", "calf_r"]:
+			var b: Vector3 = pp.skel.to_global(pp.skel.get_bone_global_pose(pp.skel.find_bone(bone)).origin)
+			nearest = minf(nearest, Vector2(n.x - b.x, n.z - b.z).length())
+		if np.vw_arrived and np.vw_goal == "pat":
+			var hand: Vector3 = pp.hand_world("hand_r")
+			at_arm = minf(at_arm, Vector2(np.position.x - hand.x, np.position.z - hand.z).length())
+	print("  %snurse no nearer than %.2f m, %.2f m from his hand, he is pushed %.2f m" % [label, nearest, at_arm, pushed])
+	_check(nearest > .45, label + "the nurse stays clear of his body (%.2f m)" % nearest)
+	_check(at_arm < 1.0, label + "she gets to his arm (%.2f m)" % at_arm)
+	_check(pushed < .15, label + "nobody pushes him off the stool (%.2f m)" % pushed)
 	view.queue_free()
 
 func _check_avoidance(speed: int, fps: int) -> void:

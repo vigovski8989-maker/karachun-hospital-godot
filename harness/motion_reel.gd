@@ -110,6 +110,7 @@ func _trace() -> void:
 				str(pp.cur), float(pp.cur_speed), float(pp._gait_v), float(pp._seat_w), str(pp.lab_sit)]
 			var me = _bone(pp, "pelvis")
 			if pp.is_staff and me != null:
+				line += " at %.2f,%.2f errand=%s arrived=%s route=%s" % [me.x, me.z, pp.vw_goal, str(pp.vw_arrived), str(pp.vw_pts)]
 				for oid in game.view.puppets:
 					var o = game.view.puppets[oid]
 					if o.is_staff or not o.visible: continue
@@ -120,6 +121,7 @@ func _trace() -> void:
 						var bp = _bone(o, b)
 						if bp != null: kd = minf(kd, Vector2(me.x - bp.x, me.z - bp.z).length())
 					line += " | pat %s seat=%.2f lab_sit=%s seated=%s pelvis %.2f m knee/thigh %.2f m" % [str(oid), float(o._seat_w), str(o.lab_sit), str(o.seated), Vector2(me.x - op.x, me.z - op.z).length(), kd]
+					line += " (%s at %.2f,%.2f yaw %.0f)" % [str(_entity(oid, o).state), op.x, op.z, rad_to_deg(o.rotation.y)]
 			print(line)
 
 func _choose() -> void:

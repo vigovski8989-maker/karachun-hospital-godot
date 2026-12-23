@@ -738,16 +738,18 @@ func _clip_len(n: String) -> float:
 	var a = ap.get_animation(anim_name(n))
 	return a.length if a else 1.0
 
-static func _polyline(pts: Array, t: float) -> Vector3:
-	var tot = 0.0
-	for i in range(1, pts.size()): tot += pts[i - 1].distance_to(pts[i])
-	if tot < 1e-4: return pts[pts.size() - 1]
-	var u = t * tot
+static func _way_len(pts: Array) -> float:
+	var sum := 0.0
+	for i in range(1, pts.size()): sum += pts[i - 1].distance_to(pts[i])
+	return sum
+
+# the point `m` metres along a way
+static func _along(pts: Array, m: float) -> Vector3:
 	for i in range(1, pts.size()):
-		var d = pts[i - 1].distance_to(pts[i])
-		if u <= d or i == pts.size() - 1: return pts[i - 1].lerp(pts[i], clampf(u / maxf(d, 1e-4), 0, 1))
-		u -= d
-	return pts[pts.size() - 1]
+		var d: float = pts[i - 1].distance_to(pts[i])
+		if m <= d: return pts[i - 1].lerp(pts[i], maxf(m, 0.0) / maxf(d, 1e-4))
+		m -= d
+	return pts.back()
 
 func _seat_kind(sim, e: Dictionary, sp, pose: String) -> String:
 	if pose == "wc" or sp.get("seat") == "wc": return "wc"
@@ -793,11 +795,38 @@ func _bed_side(sim, b) -> int:
 	if OS.get_environment("DBG_BED") != "": print("BEDSIDE ", t.k, " ", t.x, ",", t.y, " fp ", t.get("fp") if t.get("fp") else sim.fpOf(t.k), " sd ", sd)
 	return sd
 
-var _bed_path = []
+var _bed_path := []       # the way in (to the bedside) or out (back to the spot)
 var _bed_path_vs = null
-func _bed_pose(sim, b, sp, L: float, cur: Vector3, view = null, gdt := 0.56 / 60.0) -> Dictionary:
-	# 0.9.4: walk to the bed side (near the middle), sit on the edge with the back to the mattress, then swing the legs in
-	# while lying back: yaw turns onto the bed's long axis, legs straighten (leg bones -> rest) in sync with the tilt.
+var _bed_at := 0.0        # m walked along it
+var _bed_edge := Vector3.ZERO   # where he turns his back to the mattress: the end of the way in
+var _bed_k := 0.0         # 0 standing at the bedside, 1 lying
+var _bed_out := false     # getting up and leaving
+var _bed_clock := ["", 0.0]
+const BED_PACE := 1.7     # m/s, what the walk clip still covers without sliding
+
+# The way between the spot and the bedside, its corners rounded where there is room.
+func _bed_way(view, from: Vector3, to: Vector3) -> Array:
+	var way := [from]
+	if view: way.append_array(_nav_plan(view, from, to))
+	else: way.append(to)
+	if way.size() < 2: return []
+	var out := [from]
+	for i in range(1, way.size() - 1):
+		var c: Vector3 = way[i]
+		var a := c.move_toward(way[i - 1], minf(.45, c.distance_to(way[i - 1]) * .5))
+		var b := c.move_toward(way[i + 1], minf(.45, c.distance_to(way[i + 1]) * .5))
+		if view and not _nav_los(view, a, b, _tile_at(from)):
+			out.append(c)
+			continue
+		for k in 6: out.append(a.lerp(c, k / 5.0).lerp(c.lerp(b, k / 5.0), k / 5.0))
+	out.append(way.back())
+	return out
+
+# Lying down and getting up: walk to the bed side looking ahead, turn the back to the mattress at the edge, sit, then swing
+# the legs in while lying back: yaw turns onto the bed's long axis, legs straighten (leg bones -> rest) in sync with the
+# tilt. The walk goes at walking pace, not by the sim's 2.6 s: the body may lie down up to a second later than the sim has
+# it, and somebody who has to get up at once first finishes lying down if the time to get up allows.
+func _bed_pose(sim, b, sp, view, gdt: float) -> Dictionary:
 	var t = b.t
 	var fp = t.get("fp") if t.get("fp") else sim.fpOf(t.k)
 	var az = int(fp[1]) >= int(fp[0])
@@ -810,37 +839,61 @@ func _bed_pose(sim, b, sp, L: float, cur: Vector3, view = null, gdt := 0.56 / 60
 	var Ss = C + sv * .92 + foot * .2
 	var E = C + sv * .42 + foot * .2
 	var yaw_out = atan2(sv.x, sv.z)
-	var o = {"pos": cur, "yaw": yaw_out, "anim": "Sitting_Idle", "spd": 1.0, "lie": 0.0, "w": 0.0}
-	if not is_same(_bed_path_vs, _vs_ref):
+	var T: float = SEAT_T.lie
+	var bed_t := T * .6                               # of it from standing at the bedside to lying
+	var ph: String = _vs_ref.ph
+	var clock := float(_vs_ref.t)
+	if not is_same(_bed_path_vs, _vs_ref) or clock - (_bed_clock[1] if ph == _bed_clock[0] else 0.0) > .5:
+		# first seen, or not drawn for a while: only a walk that has just begun is walked, else take the pose the clock is at
+		var fresh := ph == "down" and clock < .5 and not is_same(_bed_path_vs, _vs_ref)
 		_bed_path_vs = _vs_ref
-		var K = P0.lerp(Ss, .5) + sv * .25
-		_bed_path = [P0, K, Ss]
-		var start := _tile_at(P0)
-		if view and not (_nav_los(view, P0, K, start) and _nav_los(view, K, Ss, start)):
-			var route := _nav_plan(view, P0, Ss)
-			_bed_path = [P0] + route if not route.is_empty() else []
-			_seat_entry_blocked = route.is_empty() and _vs_ref.ph == "down"
+		_bed_out = ph == "up"
+		_bed_path = _bed_way(view, _vs_from if fresh else P0, Ss)
+		_seat_entry_blocked = _bed_path.is_empty() and ph == "down"
+		var left := T - clock if ph == "up" else (clock if ph == "down" else T)
+		_bed_k = clampf((left - T * .4) / bed_t, 0.0, 1.0)
+		_bed_at = 0.0 if fresh or _bed_out else _way_len(_bed_path)
+		_bed_edge = Ss if _bed_path.is_empty() else _bed_path.back()
+		if _bed_out: _bed_path = _bed_way(view, _bed_edge, P0)
+	Ss = _bed_edge
+	_bed_clock = [ph, clock]
+	var o = {"pos": Ss, "yaw": yaw_out, "anim": "Idle", "spd": 1.0, "lie": 0.0, "w": 0.0}
 	if _seat_entry_blocked:
 		o.pos = _vs_from
-		o.anim = "Idle"
 		return o
-	if _bed_path.is_empty(): _bed_path = [Ss]
-	Ss = _bed_path.back()
-	if L < .4:
-		var a = L / .4
-		o.pos = _polyline(_bed_path, ease01(a))
-		var dv = o.pos - position
-		o.anim = "Walk"; o.spd = 1.1
-		if a > .9:
-			o.anim = "Idle"
-			o.yaw = lerp_angle(rotation.y, yaw_out, ease_k(gdt, 46.2))
-		elif Vector2(dv.x, dv.z).length() > .002: o.yaw = atan2(dv.x, dv.z)
-	elif L < .6:
-		var k = ease01((L - .4) / .2)
-		o.pos = Ss.lerp(E, k); o.anim = "Sitting_Enter" if _vs_ref and _vs_ref.ph == "down" else "Sitting_Exit"
-		o.spd = 1.4; o.w = k
+	if _bed_path.is_empty(): _bed_path = [Ss, Ss]
+	if ph == "up" and not _bed_out and (_bed_k <= 0.0 or _bed_k >= 1.0 or T - clock <= _bed_k * bed_t):
+		_bed_out = true
+		_bed_path = _bed_way(view, _along(_bed_path, _bed_at), P0)
+		if _bed_path.is_empty(): _bed_path = [Ss, Ss]
+		_bed_at = 0.0
+	if _bed_out and _bed_k > 0.0: _bed_k = maxf(0.0, _bed_k - gdt / bed_t)
+	elif _bed_out or _bed_k <= 0.0:
+		var length := _way_len(_bed_path)
+		var left := length - _bed_at
+		var here := _along(_bed_path, _bed_at)
+		var ahead: Vector3 = _along(_bed_path, _bed_at + .1) - here
+		var goal := atan2(ahead.x, ahead.z) if left > .02 else rotation.y
+		if not _bed_out and left < .15: goal = yaw_out
+		o.yaw = rotate_toward(rotation.y, goal, Sim.TURN_W * gdt)
+		var off := absf(Sim.angd(goal, o.yaw))
+		if left > 0.0:
+			var further: Vector3 = _along(_bed_path, _bed_at + .45) - _along(_bed_path, _bed_at + .35)
+			var bend := absf(Sim.angd(atan2(further.x, further.z), goal)) if left > .45 else 0.0
+			var pace := .5 if left < .15 else clampf(1.4 - off * 1.3, 0.0, 1.0) * clampf(1.0 - bend * .4, .5, 1.0)
+			_bed_at = minf(length, _bed_at + BED_PACE * pace * gdt)
+		o.pos = _along(_bed_path, _bed_at)
+		if left > 0.0 or off > .01: o.anim = "Walk"
+		if _bed_out or left > 0.0 or off > .05: return o
+		_bed_k = 1e-4
+	else: _bed_k = minf(1.0, _bed_k + gdt / bed_t)
+	if _bed_k < 1.0 / 3.0:
+		o.w = ease01(_bed_k * 3.0)
+		o.pos = Ss.lerp(E, o.w)
+		o.anim = "Sitting_Exit" if _bed_out else "Sitting_Enter"
+		o.spd = 1.4
 	else:
-		var u = ease01((L - .6) / .4)
+		var u = ease01((_bed_k - 1.0 / 3.0) * 1.5)
 		o.pos = E.lerp(C, u)
 		o.yaw = lerp_angle(yaw_out, Y0, u)
 		o.lie = u; o.w = 1.0
@@ -951,6 +1004,7 @@ func teleport(pos: Vector3, yaw: float) -> void:
 	vw_pts.clear()
 	vw_goal = ""
 	vw_arrived = false
+	_keep_off = Vector2i.MIN
 var nav_replan = 0.0
 var _nav_yaw := INF
 var _nav_turning := false
@@ -958,7 +1012,11 @@ var _nav_turning := false
 static func _tile_at(pos: Vector3) -> Vector2i:
 	return Vector2i(floori(pos.x), floori(pos.z))
 
-func _nav_segment_clear(view, a: Vector3, b: Vector3, skip: Vector2i) -> bool:
+# The tile where the patient of this errand sits: no route or straight line of the worker crosses it (the walls and the
+# furniture are kept at a margin, he only by his tile: the nurse has to stand right beside him).
+var _keep_off := Vector2i.MIN
+
+func _nav_segment_clear(view, a: Vector3, b: Vector3, skip: Vector2i, shut := Vector2i.MIN) -> bool:
 	var tile := _tile_at(a)
 	var end := _tile_at(b)
 	if tile != skip and view.nav_blocked(tile.x, tile.y): return false
@@ -975,11 +1033,11 @@ func _nav_segment_clear(view, a: Vector3, b: Vector3, skip: Vector2i) -> bool:
 		else:
 			if view.nav_blocked(tile.x + dir.x, tile.y) or view.nav_blocked(tile.x, tile.y + dir.y): return false
 			tile += dir
-		if tile != skip and view.nav_blocked(tile.x, tile.y): return false
+		if tile != skip and (tile == shut or view.nav_blocked(tile.x, tile.y)): return false
 	return true
 
 func _nav_los(view, a: Vector3, b: Vector3, skip: Vector2i, margin := .2) -> bool:
-	if not _nav_segment_clear(view, a, b, skip): return false
+	if not _nav_segment_clear(view, a, b, skip, _keep_off): return false
 	if margin <= 0.0: return true
 	for o: Vector3 in [Vector3(margin, 0, 0), Vector3(-margin, 0, 0), Vector3(0, 0, margin), Vector3(0, 0, -margin)]:
 		if not _nav_segment_clear(view, a + o, b + o, skip):
@@ -990,7 +1048,7 @@ func _nav_plan(view, a: Vector3, b: Vector3) -> Array:
 	var gl := _tile_at(b)
 	if view.nav_blocked(gl.x, gl.y): return []
 	if _nav_los(view, a, b, st): return [b]
-	var tiles: Array[Vector2i] = view.nav_tiles(st, gl)
+	var tiles: Array[Vector2i] = view.nav_tiles(st, gl) if _keep_off == Vector2i.MIN else view.nav_tiles(st, gl, _keep_off)
 	if tiles.is_empty(): return []
 	var gc := Vector3(gl.x + .5, b.y, gl.y + .5)
 	var pts = [gc]
@@ -1012,7 +1070,39 @@ func _nav_plan(view, a: Vector3, b: Vector3) -> Array:
 		out.append(pts[far]); cur = pts[far]; j = far + 1
 	return out
 
-func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false, body_v := 0.0) -> Vector3:
+# Where the body goes when it is ahead of its sim position and that will come past within its next 2 m (somebody who has
+# just left a bed): slowly on along the same route, up to LEAD ahead and not into another room, until the sim is level
+# with it. Without this it went back to meet the sim and turned round on the move. INF: it just follows the sim.
+const LEAD := 1.3
+const LEAD_PACE := .6
+static func _ahead_of_sim(sim, e, at: Vector3) -> Vector3:
+	var start := Vector3(float(e.x) + .5, at.y, float(e.y) + .5)
+	if e.get("path") == null or at.distance_to(start) < .015: return Vector3.INF
+	var route := [start]
+	var gone := 0.0
+	var mine := -1.0   # m along the route to the body
+	for t in e.path:
+		var from: Vector3 = route.back()
+		var to := Vector3(float(t.x) + .5, at.y, float(t.y) + .5)
+		route.append(to)
+		if mine < 0.0:
+			var near := Geometry3D.get_closest_point_to_segment(at, from, to)
+			var m := gone + from.distance_to(near)
+			if m > 2.0: break
+			if near.distance_to(at) < .35 and m > .015: mine = m
+		gone += from.distance_to(to)
+		if gone > 2.0: break
+	if mine < 0.0: return Vector3.INF
+	if mine >= LEAD: return at
+	var goal := _along(route, minf(mine + .4, LEAD))
+	var here := _tile_at(at)
+	var there := _tile_at(goal)
+	if here == there: return goal
+	var room = sim.roomAt(there.x, there.y)
+	var door: bool = room != null and there.x == int(room.door.x) and there.y == int(room.door.y)
+	return at if door or not is_same(room, sim.roomAt(here.x, here.y)) else goal
+
+func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false, body_v := 0.0, pace := 0.0) -> Vector3:
 	var gt := _tile_at(desired)
 	if sim != null and view.item_at_tile(gt.x, gt.y) != null and view.nav_blocked(gt.x, gt.y):
 		var dy = desired.y
@@ -1061,7 +1151,7 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false, body_v 
 			_nav_exit = _nearest_open(view, nav_pos)
 			if not _nav_exit.is_finite(): _nav_exit = desired
 			_nav_escape = true
-	var left = (maxf(1.5, body_v) + clampf(d - 0.4, 0.0, 1.5)) * gdt
+	var left = (pace if pace > 0.0 else maxf(1.5, body_v) + clampf(d - 0.4, 0.0, 1.5)) * gdt
 	while left > 0.0 and not nav_pts.is_empty():
 		var nx: Vector3 = nav_pts[0]
 		var dv: Vector3 = nx - nav_pos
@@ -1120,67 +1210,56 @@ func _smooth(sim, pts: Array) -> Array:
 		o.append(pts[j]); i = j
 	return o
 
-# lab: stand at the patient's right side (arm side), planned from the room's patient spot
-func _vw_go_patient(sim, home: Vector3, r, pv = null, view = null) -> void:
+# The lab nurse goes round to the patient q and stands beside him, by the arm on the counter: his right side, else the
+# left. While he is still walking in (vw_planned_pv false) she only comes as near as leaves his way to the stool free,
+# and waits there.
+func _vw_go_patient(sim, home: Vector3, q: Dictionary, r, view) -> void:
 	vw_goal = "pat"; vw_arrived = false; vw_arr_t = 0.0
-	vw_planned_pv = pv != null
-	var sp = sim.spotPatient(r)
-	var py = dir_yaw(sp.get("dir"))
-	var P = Vector3(float(sp.x) + .5, 0, float(sp.y) + .5)
-	if pv != null:
-		# the patient's real place (the room can have been re-laid out while they walked in)
-		py = pv.rotation.y
-		P = Vector3(pv.position.x, 0, pv.position.z) - Vector3(sin(py), 0, cos(py)) * (float(SIT_F.stool) * pv._seat_w)
-	var f = Vector3(sin(py), 0, cos(py))
-	var right = Vector3(-cos(py), 0, sin(py))       # character's right = local -X
-	var best = []
-	if pv != null:
-		# 0.9.5: stand next to the patient's draw hand (wherever the arm rests), on a free tile, not inside the patient
-		var hw: Vector3 = pv.hand_world("hand_r")
-		var room0 = sim.roomAt(int(floor(home.x)), int(floor(home.z)))
-		var cands = []
-		for i in 8:
-			var an = TAU * i / 8.0
-			var c = Vector3(hw.x + cos(an) * 0.6, 0, hw.z + sin(an) * 0.6)
-			var cx = int(floor(c.x)); var cz = int(floor(c.z))
-			if not sim.walk(cx, cz) or sim.roomAt(cx, cz) != room0: continue
-			var itc = view.item_at_tile(cx, cz) if view else null
-			if itc != null and not itc.get("soft"): continue
-			if Vector2(c.x - P.x, c.z - P.z).length() < 0.5: continue
-			# keep clear of the walls / furniture neighbours so the body does not clip: tile centre pull
-			cands.append([home.distance_to(c), c])
-		cands.sort_custom(func(a, b): return a[0] < b[0])
-		for cd in cands:
-			var c2: Vector3 = cd[1]
-			var gx2 = int(floor(c2.x)); var gz2 = int(floor(c2.z))
-			var pts2 = _tile_pts(sim, home, gx2, gz2)
-			if pts2.is_empty() and (gx2 != int(floor(home.x)) or gz2 != int(floor(home.z))): continue
-			pts2.push_front(home); pts2.append(c2)
-			pts2 = _smooth(sim, pts2); pts2.pop_front()
-			best = pts2
-			break
-	# the patient's draw arm is the right one: the nurse works from that side
-	var sides = [1.0, -1.0]
-	for sgn in sides:
-		if not best.is_empty(): break
-		var goal = P + right * (0.56 * sgn) + f * 0.12
-		var gx = int(floor(goal.x)); var gz = int(floor(goal.z))
-		if not sim.walk(gx, gz) or sim.roomAt(gx, gz) != sim.roomAt(int(floor(home.x)), int(floor(home.z))): continue
-		var pts = _tile_pts(sim, home, gx, gz)
-		if pts.is_empty() and (gx != int(floor(home.x)) or gz != int(floor(home.z))): continue
-		pts.push_front(home)
-		pts.append(goal)
-		pts = _smooth(sim, pts)
-		pts.pop_front()
-		best = pts
-		break
-	if best.is_empty():
-		var d = P - home
-		var nearby: Vector3 = home + Vector3(d.x, 0, d.z).normalized() * .3
-		if not view or _nav_los(view, home, nearby, _tile_at(home), 0.0): best = [nearby]
-	vw_pts = best
+	vw_planned_pv = q.state == "treat"
 	if vw_pos == null: vw_pos = home; vw_home = home
+	var sp = q if vw_planned_pv else sim.spotPatient(r)
+	var P := Vector3(float(sp.x) + .5, 0, float(sp.y) + .5)
+	var py := dir_yaw(sp.get("dir"))
+	var f := Vector3(sin(py), 0, cos(py))
+	var right := Vector3(-f.z, 0, f.x)
+	var room = sim.roomAt(floori(P.x), floori(P.z))
+	_keep_off = _tile_at(P)
+	var best := []
+	for side: float in [1.0, -1.0]:
+		for ahead: float in [.45, .3, .2, .1]:
+			var goal := P + right * (.58 * side) + f * ahead
+			if not best.is_empty() or sim.roomAt(floori(goal.x), floori(goal.z)) != room: continue
+			if _nav_los(view, goal, goal, Vector2i.MIN): best = _nav_plan(view, vw_pos, goal)
+	if not vw_planned_pv:
+		var way := [Vector3(float(q.x) + .5, 0, float(q.y) + .5)]
+		for t in q.path: way.append(Vector3(float(t.x) + .5, 0, float(t.y) + .5))
+		way.append(P)
+		best = _stop_short(vw_pos, best, way, .85)
+	elif best.is_empty():   # nowhere to stand by him: a step his way
+		var nearby: Vector3 = vw_pos + (P - vw_pos).normalized() * .3
+		if _nav_los(view, vw_pos, nearby, _tile_at(vw_pos), 0.0): best = [nearby]
+	vw_pts = best
 	vw_home_pts = best.duplicate(); vw_home_pts.reverse(); vw_home_pts.append(vw_home)
+
+# the least distance between two straight legs on the floor
+static func _legs_apart(a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> float:
+	var near := Geometry2D.get_closest_points_between_segments(Vector2(a.x, a.z), Vector2(b.x, b.z), Vector2(c.x, c.z), Vector2(d.x, d.z))
+	return near[0].distance_to(near[1])
+
+# the part of a route that keeps `gap` from somebody else's way
+static func _stop_short(from: Vector3, route: Array, way: Array, gap: float) -> Array:
+	var out := []
+	for to: Vector3 in route:
+		var n := maxi(1, ceili(from.distance_to(to) / .1))
+		for i in range(1, n + 1):
+			var at := from.lerp(to, float(i) / n)
+			for k in range(1, way.size()):
+				if _legs_apart(at, at, way[k - 1], way[k]) < gap:
+					if i > 1: out.append(from.lerp(to, float(i - 1) / n))
+					return out
+		out.append(to)
+		from = to
+	return out
 
 var vw_face = Vector3.INF
 # 0.9.5: scanner operator stands beside the gantry panel (view-only walk from the staff spot)
@@ -1492,14 +1571,14 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var bk = str(b.t.get("k")) if b else ""
 			if b and (bk.begins_with("bed") or bk == "scanner") and _bed_side(sim, b) != 0:
 				# v43 bed: walk to the bed side, sit on the edge (back to the bed), swing in and lie down; reverse to get up
-				var r = _bed_pose(sim, b, sp, lk, tgt, view, gdt)
+				var r = _bed_pose(sim, b, sp, view, gdt)
 				tgt = r.pos; yaw = r.yaw; anim = r.anim; spd = r.spd; want_lie = r.lie; lie_h = MATT_H.get(bk, .61)
 				_seat_w = r.w; _seat_h = lie_h - .05
 				lie_direct = true
 				if bk == "scanner":
 					# CT table slides into the gantry with the patient (procFx sc46), only while fully lying
 					var fwd = Vector3(sin(b.piv.rotation.y), 0, cos(b.piv.rotation.y))
-					if st == "treat" and vs.ph == "sat":
+					if st == "treat" and vs.ph == "sat" and want_lie >= 1.0:
 						if sat0 < 0: sat0 = 0.0
 						sat0 += gdt
 						var kk = ease01(sat0 / 0.9) * ease01((float(e.t) - SEAT_T.lie) / 0.9)
@@ -1694,7 +1773,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			if p == null and r.type == "lab":
 				for q in sim.S.pats:
 					if q.get("room") == r.id and q.state == "enter":
-						if vw_goal != "pat": _vw_go_patient(sim, tgt, r)
+						if vw_goal != "pat": _vw_go_patient(sim, tgt, q, r, view)
+						elif vw_arrived: yaw = lerp_angle(rotation.y, atan2(float(q.x) + .5 - vw_pos.x, float(q.y) + .5 - vw_pos.z), ease_k(gdt, 12.0))
 						break
 		var transfer = sim.pat_by_id(e.get("receive_patient")) if float(e.get("receive_until", 0.0)) > sim.S.t else null
 		if p == null and transfer and transfer.get("transport"):
@@ -1770,8 +1850,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					anim = "Idle_Talking"
 					spd = 0.6
 					if pv and qq < .84:
-						if vw_goal != "pat" or (not vw_planned_pv and vw_arrived): _vw_go_patient(sim, vw_pos if vw_pos != null else tgt, r, pv, view)
-						if vw_goal == "pat" and vw_arrived:
+						if vw_goal != "pat" or (not vw_planned_pv and pv._seat_w > .5): _vw_go_patient(sim, tgt, p, r, view)
+						if vw_goal == "pat" and vw_arrived and vw_planned_pv:
 							vw_arr_t += gdt
 							var hw = pv.hand_world("hand_r")
 							var dh = hw - tgt
@@ -1968,6 +2048,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			nav_pts.clear()
 			nav_replan = 0.0
 			vw_pos = null; vw_goal = ""
+			_keep_off = Vector2i.MIN
 		if vw_pos != null: tgt = vw_pos
 	# 0.9.7: reception overflow waits outside the entrance as a loose group, not a row on the facade line
 	var lw = Vector3.ZERO
@@ -1998,19 +2079,23 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	elif vs == null and not wc_gesture and lie_k < 0.05 and vw_pos == null and st not in ["dead", "ambulance_walkout", "stretcher", "partner_board"] and view and e.get("body") == null:
 		var normal_walk: bool = st != "treat" and not e.get("oa") and not e.get("wash")
 		var from: Vector3 = nav_pos if nav_pos != null else position - sep_off
-		var np = _nav(sim, view, tgt, gdt, normal_walk, v if follow_body and moving else 0.0)
+		var ahead := _ahead_of_sim(sim, e, from)
+		var leads := ahead.is_finite()
+		var np = _nav(sim, view, ahead if leads else tgt, gdt, normal_walk, v if follow_body and moving else 0.0, LEAD_PACE if leads else 0.0)
 		var step: float = Vector2(np.x - from.x, np.z - from.z).length()
 		if normal_walk and not is_inf(_nav_yaw):
 			yaw = _nav_yaw
 			if _nav_turning and step < .001:
 				anim = "Walk"; spd = .5
-			elif step > .003 and (np.distance_to(tgt) > .12 or not moving):
+			elif (step > .003 or (leads and step > 0.0)) and (np.distance_to(tgt) > .12 or not moving):
 				if follow_body and moving and _running:
 					anim = "Jog_Fwd"
 					spd = clampf(step / maxf(.001, gdt * jog_speed), .5, 1.6)
 				else:
 					anim = "Walk"
 					spd = clampf(step / maxf(.001, gdt * WALK_SPEED), .35, 1.8)
+		elif normal_walk and leads and step < .001 and absf(Sim.angd(yaw, rotation.y)) > .05:
+			anim = "Walk"; spd = .5
 		elif normal_walk and moving and step < .001:
 			anim = "Idle"
 		tgt = np

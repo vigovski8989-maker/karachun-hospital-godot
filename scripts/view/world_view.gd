@@ -422,7 +422,7 @@ func nav_open(x: int, y: int) -> bool:
 				q.append(n)
 	return _open[y * w + x] == 1
 
-func nav_tiles(start: Vector2i, goal: Vector2i) -> Array[Vector2i]:
+func nav_tiles(start: Vector2i, goal: Vector2i, keep_off := Vector2i.MIN) -> Array[Vector2i]:
 	if _nav_grid == null:
 		_nav_grid = AStarGrid2D.new()
 		_nav_grid.region = Rect2i(0, 0, sim.S.w, sim.S.h + 2)
@@ -436,7 +436,10 @@ func nav_tiles(start: Vector2i, goal: Vector2i) -> Array[Vector2i]:
 	# Allow exiting that tile without making it passable to anyone else.
 	var was_solid := _nav_grid.is_point_solid(start)
 	if was_solid: _nav_grid.set_point_solid(start, false)
+	var shut := keep_off != start and _nav_grid.region.has_point(keep_off) and not _nav_grid.is_point_solid(keep_off)
+	if shut: _nav_grid.set_point_solid(keep_off)
 	var path := _nav_grid.get_id_path(start, goal)
+	if shut: _nav_grid.set_point_solid(keep_off, false)
 	if was_solid: _nav_grid.set_point_solid(start)
 	return path
 
