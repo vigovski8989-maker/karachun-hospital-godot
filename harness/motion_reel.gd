@@ -17,7 +17,7 @@ extends SceneTree
 #      itself (run, push, overlap, lie, work_*) may move or vanish after a view change, which is the point.
 #      harness/reel_gif.py then turns each folder into a GIF and a contact sheet.
 # Common options: --lv=5 --days=40 --seed=7 --gfx=high --zoom=6 (22 = the game's default) --frames=12000
-#   --jogspeed=<m/s> (CharPuppet.jog_speed, for picking the jog speed by eye) --nogait=1 --noblend=1 --nofollow=1 --nofree=1 (view-only
+#   --jogspeed=<m/s> (CharPuppet.jog_speed, for picking the jog speed by eye) --nogait=1 --noblend=1 --nofollow=1 --nofree=1 --notired=1 (view-only
 #   switches, also a check that a view change keeps the sim moments) --crop=360x440 (pixels around the
 #   screen centre; 0 = whole frame) --every=2 (keep every n-th frame; corner, arc and turn keep every frame)
 #   --trace=<id>:<from>:<to>[,...] (print the sim speed, path, clip, state of one character on those frames and,
@@ -173,6 +173,7 @@ func _setup() -> void:
 	CharPuppet.gait_match = not args.has("nogait")        # view-only A/B switches, as in perf_probe
 	CharPuppet.follow_body = not args.has("nofollow")
 	CharPuppet.free_figures = not args.has("nofree")
+	CharPuppet.tired_gait = not args.has("notired")
 	CharPuppet.blend_by_pair = not args.has("noblend")
 	game.snd_node.on = false
 	var seed_v := int(args.get("seed", "7"))

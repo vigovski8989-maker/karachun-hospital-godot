@@ -42,6 +42,8 @@ func _run() -> void:
 	_check_symptom_clock()
 	for speed in [1, 4]: _check_hurry_run(speed)
 	_check_free_figures()
+	_check_tired_gait()
+	for level in [1, 11]: _check_townsfolk(level)
 	_check_bench_reservation()
 	_check_delayed_seating()
 	for fps in [30, 60]:
@@ -428,6 +430,120 @@ func _check_free_figures() -> void:
 	var old_out := _from_closed_corner()
 	CharPuppet.free_figures = true
 	_check(old_lag > 1.5 and old_out[0] == INF, "the old way leaves both behind (%.2f m, %.1f s)" % [old_lag, old_out[0]])
+
+# The same 9 m walk with a given tiredness (staff) or stoop (patient). Over its steady part: how far the trunk (pelvis to
+# neck) leans forward, degrees; how far each hand swings fore and aft, m; the speed of the walk clip.
+func _walk_look(who: String, fat: float, stoop: float) -> Dictionary:
+	var sim := _sim()
+	var view := _view(sim)
+	var e: Dictionary = sim.hire(who, 0) if who != "patient" else sim.spawnPatient()
+	if who == "patient": e.state = "leave"
+	e.x = 12.0; e.y = 16.45; e.yaw = PI / 2; e.dir = 0
+	e.path = [{"x": 21.0, "y": 16.45}]
+	view.sync(0.0)
+	var p: CharPuppet = view.puppets[e.id]
+	p.stoop = stoop
+	var lean := 0.0
+	var clip := 0.0
+	var n := 0
+	var lo := Vector2(INF, INF)
+	var hi := Vector2(-INF, -INF)
+	while not e.path.is_empty():
+		if who != "patient": e.fat = fat
+		elif not p.cue.is_empty():   # no gesture on the way: it needs the arm, and the calmer swing gives way to it
+			p.cue.t = 99.0; p.cue.u = -1.0
+		sim.move(e, FRAME * .56, 1.7)
+		view.sync(FRAME * .56)
+		if e.x < 14.0 or e.x > 19.5: continue
+		var at := func(bone: String) -> Vector3: return p.to_local(p.skel.to_global(p.skel.get_bone_global_pose(p.skel.find_bone(bone)).origin))
+		var trunk: Vector3 = at.call("neck_01") - at.call("pelvis")
+		var hands := Vector2(at.call("hand_l").z, at.call("hand_r").z)
+		lean += rad_to_deg(atan2(trunk.z, trunk.y))
+		clip += p.cur_speed
+		lo = lo.min(hands); hi = hi.max(hands)
+		n += 1
+	view.queue_free()
+	return {"lean": lean / maxi(n, 1), "left": hi.x - lo.x, "right": hi.y - lo.y, "clip": clip / maxi(n, 1), "n": n}
+
+func _check_tired_gait() -> void:
+	for who in ["doctor", "nurse", "handyman"]:
+		var fresh := _walk_look(who, 0.0, 0.0)
+		var tired := _walk_look(who, 90.0, 0.0)
+		var more: float = tired.lean - fresh.lean
+		print("  %s fresh -> tired: lean %.1f -> %.1f deg, hands %.2f/%.2f -> %.2f/%.2f m, clip x%.2f -> x%.2f" % [who, fresh.lean, tired.lean, fresh.left, fresh.right, tired.left, tired.right, fresh.clip, tired.clip])
+		_check(fresh.n > 100 and more > 5.0 and more < 11.0, "a tired %s leans forward on the walk (%.1f deg more)" % [who, more])
+		_check(tired.right < fresh.right * .75 and tired.right > fresh.right * .3, "the arms of a tired %s swing less (%.2f m, fresh %.2f m)" % [who, tired.right, fresh.right])
+		_check(absf(tired.clip - fresh.clip) < .02, "a tired %s keeps the pace of the body (clip %.2f, fresh %.2f)" % [who, tired.clip, fresh.clip])
+	var bent := _walk_look("patient", 0.0, .2)
+	CharPuppet.tired_gait = false
+	var bent_old := _walk_look("patient", 0.0, .2)
+	var fresh_old := _walk_look("doctor", 0.0, 0.0)
+	var tired_old := _walk_look("doctor", 90.0, 0.0)
+	CharPuppet.tired_gait = true
+	print("  stooped patient, old -> new: lean %.1f -> %.1f deg, hands %.2f/%.2f -> %.2f/%.2f m; doctor the old way: %.1f deg more" % [bent_old.lean, bent.lean, bent_old.left, bent_old.right, bent.left, bent.right, tired_old.lean - fresh_old.lean])
+	_check(bent.left < bent_old.left * .85, "the free arm of a stooped patient swings less (%.2f m, was %.2f m)" % [bent.left, bent_old.left])
+	_check(absf(tired_old.right - fresh_old.right) < .06, "the old way leaves the swing as it was (%.2f m, %.2f m)" % [tired_old.right, fresh_old.right])
+
+# Two laps of the three walkers on the far sidewalk: they stay on it, clear of the benches, the lamp and each other, turn
+# up again without a jump in between, and the foot on the ground does not slide.
+func _check_townsfolk(level: int) -> void:
+	StreetLife.people = true
+	var sim := Sim.new()
+	sim.load_data()
+	sim.newGame(level)
+	var stage := SubViewport.new()   # without a camera: poses are worked out only for those on screen
+	root.add_child(stage)
+	var street := StreetLife.new()
+	stage.add_child(street)
+	street.sync(sim, .001)
+	_check(street.walkers.size() == 3, "three people walk along the street")
+	var front := float(sim.S.h)
+	var lap := float(sim.S.w) + StreetLife.WALK_BEYOND * 2.0
+	var nearest := INF
+	var solid := INF
+	var off := 0
+	var jumps := 0
+	var was := {}
+	var gdt := FRAME * .56 * 4.0
+	for i in int(lap * 2.0 / (StreetLife.WALK_PACE * gdt)):
+		street.sync(sim, gdt)
+		var at: Array[Vector2] = []
+		for w in street.walkers: at.append(Vector2(w.node.position.x, w.node.position.z - front))
+		for k in at.size():
+			if at[k].y < 5.55 or at[k].y > 6.6: off += 1
+			solid = minf(solid, at[k].distance_to(Vector2(sim.S.ent.x + StreetLife.FAR_LAMP, 5.55)) - .15)
+			for bench in StreetLife.FAR_BENCHES:
+				var d := Vector2(absf(at[k].x - sim.S.ent.x - bench) - .66, absf(at[k].y - 6.38) - .24)
+				solid = minf(solid, d.max(Vector2.ZERO).length())
+			for m in k: nearest = minf(nearest, at[k].distance_to(at[m]))
+			if was.has(k) and at[k].distance_to(was[k]) > .1: jumps += 1
+			was[k] = at[k]
+	_check(nearest > .5, "level %d: walkers pass each other at %.2f m" % [level + 1, nearest])
+	_check(solid > .22, "level %d: walkers keep %.2f m from the benches and the lamp" % [level + 1, solid])
+	_check(off == 0, "level %d: walkers stay on the sidewalk (%d frames off)" % [level + 1, off])
+	_check(jumps >= 5 and jumps <= 7, "level %d: they only jump from one end to the other (%d)" % [level + 1, jumps])
+	var slide := 0.0
+	var n := 0
+	var foot := {}
+	for i in 400:
+		street.sync(sim, FRAME * .56)
+		for k in street.walkers.size():
+			var w: Dictionary = street.walkers[k]
+			var sk: Skeleton3D = w.node.find_children("*", "Skeleton3D", true, false)[0]
+			_check(w.ap.current_animation == "Walk", "a walker plays the walk clip")
+			var low := Vector3(0, INF, 0)
+			var name := ""
+			for bone in ["ball_l", "ball_r"]:
+				var p: Vector3 = sk.to_global(sk.get_bone_global_pose(sk.find_bone(bone)).origin)
+				if p.y < low.y: low = p; name = bone
+			if foot.has(k) and foot[k][0] == name:
+				slide += (low.x - foot[k][1].x) * w.dir / (FRAME * .56)
+				n += 1
+			foot[k] = [name, low]
+	print("  street, level %d: nearest pass %.2f m, solid things %.2f m, stance foot %.3f m/s" % [level + 1, nearest, solid, slide / n])
+	_check(absf(slide / n) < .06, "level %d: the standing foot of a walker does not slide (%.3f m/s)" % [level + 1, slide / n])
+	stage.queue_free()
+	StreetLife.people = DisplayServer.get_name() != "headless"
 
 func _check_bench_reservation() -> void:
 	var sim := _sim()

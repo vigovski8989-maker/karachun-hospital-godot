@@ -8,6 +8,14 @@ const Expansion = preload("res://scripts/sim/hospital_expansion.gd")
 
 var cars: Array[Dictionary] = []
 var walkers: Array[Dictionary] = []
+# Three townsfolk on the far sidewalk (z = H + 5.40 .. 6.85). What stands on it, from the entrance, m; world_build.gd
+# puts it there: two benches along the hedge at H + 6.38, a lamp by the curb at H + 5.55.
+const FAR_BENCHES := [-5.2, 5.8]
+const FAR_LAMP := -8.5
+const WALK_PACE := 0.92      # the same for everybody: nobody catches up, and opposite walkers always meet at one place
+const WALK_BEYOND := 20.0    # m past the map's sides where they turn up and leave: out of sight at the default zoom
+static var people := DisplayServer.get_name() != "headless"   # headless runs skip the models; checks switch it on
+var _ent_x := 0.0
 var _built_w := -1
 var _built_h := -1
 var _weather_mm: MultiMeshInstance3D
@@ -70,8 +78,9 @@ func reset() -> void:
 	_built_w = -1
 	_built_h = -1
 
-func _build_for_map(W: int, H: int) -> void:
+func _build_for_map(W: int, H: int, ent_x: float) -> void:
 	reset()
+	_ent_x = ent_x
 	_ensure_mats()
 	_built_w = W
 	_built_h = H
@@ -108,36 +117,28 @@ func _build_for_map(W: int, H: int) -> void:
 			"phase": float(i) * 1.9,
 		})
 
-	# Strolling pedestrians on the far sidewalk (skip heavy GLB load in headless test runs)
-	if DisplayServer.get_name() != "headless":
-		var glbs := [
-			"res://assets/chars/clinic/patient_a.glb",
-			"res://assets/chars/clinic/patient_b.glb",
-			"res://assets/chars/clinic/patient_c.glb",
-		]
-		var coats := [Color("#d9b894"), Color("#b8c9a8"), Color("#deb09c")]
-		var walk_specs := [
-			{"glb": glbs[0], "tint": coats[0], "x": float(W) * 0.25, "z": float(H) + 5.78, "dir": 1.0, "spd": 0.92},
-			{"glb": glbs[1], "tint": coats[1], "x": float(W) * 0.68, "z": float(H) + 6.12, "dir": -1.0, "spd": 0.86},
-			{"glb": glbs[2], "tint": coats[2], "x": -4.0, "z": float(H) + 5.86, "dir": 1.0, "spd": 0.95},
-		]
-		for wi in walk_specs.size():
-			var ws: Dictionary = walk_specs[wi]
-			var w_data := _make_walker(str(ws.glb), ws.tint, float(ws.dir))
-			if w_data.is_empty(): continue
-			var wn: Node3D = w_data.node
-			wn.position = Vector3(float(ws.x), -0.11, float(ws.z))
-			add_child(wn)
-			walkers.append({
-				"node": wn,
-				"ap": w_data.ap,
-				"dir": float(ws.dir),
-				"x": float(ws.x),
-				"z": float(ws.z),
-				"spd": float(ws.spd),
-				"min_x": -11.0,
-				"max_x": float(W) + 11.0,
-			})
+	if not people: return
+	# Start places, m from the entrance. With one pace for all, the two eastbound walkers meet the westbound one at the
+	# middle between the start places (+0.3 and +12) and half a lap from there: always clear of the benches and the lamp.
+	for ws in [["drumheart_v1", 1.0, -19.4], ["diarrhea_v1", 1.0, 4.0], ["echo_v1", -1.0, 20.0]]:
+		var w := _make_walker("res://assets/chars/clinic/%s.glb" % ws[0], .45 * walkers.size())
+		w.dir = float(ws[1])
+		w.x = _ent_x + float(ws[2])
+		add_child(w.node)
+		walkers.append(w)
+		_place_walker(w)
+
+# The line of a walker: eastbound by the curb, westbound by the hedge, each stepping aside for what stands on it.
+func lane_z(x: float, dir_x: float) -> float:
+	var aside := 0.0
+	for at in ([FAR_LAMP] if dir_x > 0.0 else FAR_BENCHES):
+		aside = maxf(aside, 1.0 - smoothstep(0.9, 2.8, absf(x - _ent_x - at)))
+	return float(_built_h) + (lerpf(5.68, 6.02, aside) if dir_x > 0.0 else lerpf(6.22, 5.86, aside))
+
+func _place_walker(w: Dictionary) -> void:
+	var z := lane_z(w.x, w.dir)
+	w.node.position = Vector3(w.x, -0.11, z)
+	w.node.rotation.y = atan2(w.dir * .5, lane_z(w.x + w.dir * .5, w.dir) - z)
 
 func _make_car(style: String, dir_x: float) -> Dictionary:
 	var root_n := Node3D.new()
@@ -216,15 +217,13 @@ func _bumpers_and_lights(body: Node3D, half_l: float, half_w: float) -> void:
 		hl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		_nb(body, Vector3(0.05, 0.12, 0.18), _mats.taillight, Vector3(-half_l - 0.01, 0.44, sz), 0.02)
 
-func _make_walker(glb_path: String, coat_tint: Color, dir_x: float) -> Dictionary:
-	if not ResourceLoader.exists(glb_path): return {}
+func _make_walker(glb_path: String, phase: float) -> Dictionary:
 	var root_n := Node3D.new()
-	root_n.rotation.y = PI * 0.5 if dir_x > 0.0 else -PI * 0.5
 	var sh_pm := PlaneMesh.new()
 	sh_pm.size = Vector2(0.56, 0.48)
 	Geo.mi(root_n, sh_pm, _shadow_mat, Vector3(0, 0.008, 0), 0.0, false)
 
-	var mdl: Node3D = load(glb_path).instantiate()
+	var mdl: Node3D = CharPuppet.model_scene(glb_path).instantiate()
 	root_n.add_child(mdl)
 	var ap: AnimationPlayer = mdl.find_child("AnimationPlayer", true, false)
 	if ap == null:
@@ -234,9 +233,8 @@ func _make_walker(glb_path: String, coat_tint: Color, dir_x: float) -> Dictionar
 	if ap.has_animation_library(""): ap.remove_animation_library("")
 	ap.add_animation_library("", CharPuppet.lib())
 	ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
-	if ap.has_animation("Walk_Loop"):
-		ap.play("Walk_Loop")
-		ap.advance(absf(dir_x) * 0.4)
+	ap.play("Walk")
+	ap.advance(phase)
 
 	for node in mdl.find_children("*", "MeshInstance3D", true, false):
 		var mi := node as MeshInstance3D
@@ -248,7 +246,6 @@ func _make_walker(glb_path: String, coat_tint: Color, dir_x: float) -> Dictionar
 			var d := m0.duplicate() as StandardMaterial3D
 			d.metallic = 0.0
 			d.roughness = maxf(d.roughness, 0.78)
-			d.albedo_color = d.albedo_color * coat_tint
 			mi.set_surface_override_material(si, d)
 	return {"node": root_n, "ap": ap}
 
@@ -257,7 +254,7 @@ func sync(sim, gdt: float) -> void:
 	var W := int(sim.S.w)
 	var H := int(sim.S.h)
 	if W != _built_w or H != _built_h:
-		_build_for_map(W, H)
+		_build_for_map(W, H, float(sim.S.ent.x))
 	var step_dt := clampf(gdt, 0.0, 0.12)
 	if step_dt <= 0.0: return
 
@@ -308,16 +305,19 @@ func sync(sim, gdt: float) -> void:
 		for w in c.wheels:
 			(w as Node3D).rotation.z -= spin
 
+	var lap := float(W) + WALK_BEYOND * 2.0
+	var view_planes: Array[Plane] = []
+	var cam := get_viewport().get_camera_3d() if is_inside_tree() and not walkers.is_empty() else null
+	if cam: view_planes = cam.get_frustum()
 	for w in walkers:
-		var wdir: float = float(w.dir)
-		var wx: float = float(w.x) + float(w.spd) * wdir * step_dt
-		if wdir > 0.0 and wx > float(w.max_x): wx = float(w.min_x)
-		elif wdir < 0.0 and wx < float(w.min_x): wx = float(w.max_x)
-		w.x = wx
-		(w.node as Node3D).position.x = wx
-		var ap: AnimationPlayer = w.ap
-		if ap != null:
-			ap.advance(step_dt * (float(w.spd) / 0.92))
+		w.x = fposmod(w.x + w.dir * WALK_PACE * step_dt + WALK_BEYOND, lap) - WALK_BEYOND
+		var was: Vector3 = w.node.position
+		_place_walker(w)
+		# off screen nobody needs new poses
+		var body: Vector3 = to_global(w.node.position)
+		if view_planes.any(func(p: Plane) -> bool: return p.distance_to(body) > 2.0): continue
+		var step: float = was.distance_to(w.node.position)
+		if step < 1.0: w.ap.advance(step / CharPuppet.WALK_SPEED)   # the models stand at scale 1
 	_sync_weather(sim, step_dt, float(W), float(H))
 
 func _sync_weather(sim, step_dt: float, mw: float, mh: float) -> void:

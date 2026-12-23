@@ -1001,11 +1001,10 @@ func _site_edge() -> void:
 	InteriorArt.park_bench(live, Vector3(s.ent.x - 4.1, -.11, float(H) + 0.78), 0.0)
 	InteriorArt.park_bench(live, Vector3(s.ent.x + 9.8, -.11, float(H) + 0.78), 0.0)
 	InteriorArt.park_bench(live, Vector3(-1.35, -.11, 9.5), PI / 2)
-	InteriorArt.park_bench(live, Vector3(s.ent.x - 5.2, -.11, float(H) + 6.38), PI)
-	InteriorArt.park_bench(live, Vector3(s.ent.x + 5.8, -.11, float(H) + 6.38), PI)
+	for bench_x in StreetLife.FAR_BENCHES: InteriorArt.park_bench(live, Vector3(s.ent.x + bench_x, -.11, float(H) + 6.38), PI)
 	for lx2 in [s.ent.x - 5.4, s.ent.x + 8.0, 2.0, float(W) - 3.0]:
 		InteriorArt.street_lamp(live, Vector3(lx2, -.11, float(H) + 1.22))
-	InteriorArt.street_lamp(live, Vector3(s.ent.x - 8.5, -.11, float(H) + 5.55))
+	InteriorArt.street_lamp(live, Vector3(s.ent.x + StreetLife.FAR_LAMP, -.11, float(H) + 5.55))
 	var tree_spots := [
 		Vector3(-4.4, -.14, 3.0), Vector3(-5.8, -.14, 8.8), Vector3(-4.2, -.14, 14.5),
 		Vector3(-6.2, -.14, 20.5), Vector3(-4.0, -.14, float(H) - 1.8),

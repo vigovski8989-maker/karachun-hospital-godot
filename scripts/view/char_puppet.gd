@@ -43,6 +43,15 @@ const LOST_WAIT := 0.6   # game seconds, ~1 s at x1
 var _lost_t := 0.0
 var _nav_escape := false
 var _nav_exit := Vector3.INF
+# Plan 1.3: tiredness and age show in the walk itself, since the clip has to keep the pace of the body. Tired staff (68
+# and up) lean further forward than when they stand, fully from 88; their arms, and the free arm of a stooped patient,
+# swing less. false = the old way: the same slight lean on the move and at rest, arms of the clip (A/B).
+static var tired_gait := true
+const TIRED_FROM := 68.0
+const TIRED_FULL := 88.0
+const TIRED_ARMS := .5       # share of the arm swing taken away
+const STOOP_ARMS := .35
+var _walk_w := 0.0           # 0..1, eased: how much of the walking posture is on
 const JOG_SPEED := 2.6     # m/s of Jog_Fwd at scale 1 (not verified: its feet don't read as planted; Walk measured 0.98)
 static var jog_speed := JOG_SPEED   # what the gait match divides by; harness/motion_reel.gd --jogspeed tries others
 # Frame-rate independent smoothing: the share of the remaining gap to close in gdt seconds of game time.
@@ -2086,6 +2095,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		else:
 			_gait_v = -1.0
 	play(anim, spd, .25 if has_previous_pose else 0.)
+	_walk_w = move_toward(_walk_w, 1.0 if cur == "Walk" and body_v > .1 and not cue.get("active", false) else 0.0, gdt * 3.0)
 	if carried_chart:
 		chart_rest = move_toward(chart_rest, 1. if cur in ["Idle", "Idle_Loop"] and not seated and not want_mop else 0., gdt * 3.)
 	if carried_tray:
@@ -2308,6 +2318,11 @@ func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> vo
 		var fat_val: float = float(e.get("fat", 0.0))
 		if fat_val >= 68.0:
 			var tired_w: float = clampf((fat_val - 68.0) / 30.0, 0.0, 1.0)
+			if tired_gait and _walk_w > 0.0:
+				tired_w = lerpf(tired_w, clampf((fat_val - TIRED_FROM) / (TIRED_FULL - TIRED_FROM), 0.0, 1.0), _walk_w)
+				DisCue._rot(self, "spine_01", side, 0.03 * tired_w * _walk_w)
+				_calm_arm("l", TIRED_ARMS * tired_w * _walk_w)
+				_calm_arm("r", TIRED_ARMS * tired_w * _walk_w)
 			DisCue._rot(self, "spine_01", side, 0.06 * tired_w)
 			DisCue._rot(self, "spine_02", side, 0.13 * tired_w)
 			DisCue._rot(self, "neck_01", side, 0.11 * tired_w)
@@ -2323,6 +2338,11 @@ func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> vo
 			DisCue._rot(self, "Head", side, -0.065)
 			DisCue._rot(self, "Head", Vector3.UP, 0.14 * sin(sim_t * 2.4 + float(eid)))
 		return
+
+	if tired_gait and stoop >= 0.12 and _walk_w > 0.0:
+		var cane_arm := "" if elder_cane == null or not elder_cane.visible else ("l" if props.has("c_phone") else "r")
+		for arm in ["l", "r"]:
+			if arm != cane_arm: _calm_arm(arm, STOOP_ARMS * _walk_w)
 
 	if not healed_look:
 		if moving and dis_k in ["rubberjoint", "puffytoes"]:
@@ -2350,6 +2370,35 @@ func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> vo
 		if not moving:
 			var chest_pt: Vector3 = global_position + Vector3(0.0, 1.12 * h_scale, 0.0) + gfwd * 0.19
 			DisCue._reach_s(self, "upperarm_l", "hand_l", chest_pt - gright * 0.07, 0.65)
+
+# Takes the share k of the walk clip's swing out of one arm: its joints move towards their mean pose over the cycle.
+func _calm_arm(arm: String, k: float) -> void:
+	if k <= .001: return
+	for part in ["upperarm_", "lowerarm_"]:
+		var bone: int = skel.find_bone(part + arm)
+		var mean = walk_mean(part + arm)
+		if bone < 0 or mean == null: continue
+		var base: Quaternion = rot_saved[bone][0] if rot_saved.has(bone) else skel.get_bone_pose_rotation(bone)
+		skel.set_bone_pose_rotation(bone, skel.get_bone_pose_rotation(bone).slerp(mean, k))
+		rot_saved[bone] = [base, skel.get_bone_pose_rotation(bone)]
+
+static var _walk_mean := {}
+static func walk_mean(bone: String) -> Variant:
+	if _walk_mean.has(bone): return _walk_mean[bone]
+	var out = null
+	var clip: Animation = lib().get_animation("Walk") if lib().has_animation("Walk") else null
+	for ti in (clip.get_track_count() if clip else 0):
+		if clip.track_get_type(ti) != Animation.TYPE_ROTATION_3D or not str(clip.track_get_path(ti)).ends_with(":" + bone): continue
+		var first := clip.rotation_track_interpolate(ti, 0.0)
+		var sum := Vector4.ZERO
+		for i in 24:
+			var q := clip.rotation_track_interpolate(ti, clip.length * i / 24.0)
+			if q.dot(first) < 0.0: q = -q
+			sum += Vector4(q.x, q.y, q.z, q.w)
+		out = Quaternion(sum.x, sum.y, sum.z, sum.w).normalized()
+		break
+	_walk_mean[bone] = out
+	return out
 
 func _hose(mach, to_boot := false) -> void:
 	if mach == null:

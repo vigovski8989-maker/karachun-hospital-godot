@@ -20,6 +20,7 @@ extends SceneTree
 #   --nogait=1 (walk/jog clip speed from the per-branch constants, not from the body's real travel)
 #   --nofollow=1 (old view follow: the walk lags a body faster than 1.5 m/s, the run clip is not held; plan 1.8)
 #   --nofree=1 (old: a figure can be left in a closed corner or at the entrance while its body walks on; plan 1.9)
+#   --notired=1 (old: tired staff and stooped patients walk with the plain swing of the clip; plan 1.3)
 #   --noidlephase=1 (standing idles start at phase 0, not at a phase from the id)
 #   --noblend=1 (one 0.25 s cross-fade for every pair of clips)
 #   --fixed=1 (SimClock.fixed: whole 0.05 s sim updates, view interpolated between them), --nointerp=1 (fixed without
@@ -60,6 +61,7 @@ func _setup() -> void:
 	CharPuppet.gait_match = not args.has("nogait")
 	CharPuppet.follow_body = not args.has("nofollow")
 	CharPuppet.free_figures = not args.has("nofree")
+	CharPuppet.tired_gait = not args.has("notired")
 	CharPuppet.idle_phase_by_id = not args.has("noidlephase")
 	CharPuppet.blend_by_pair = not args.has("noblend")
 	SimClock.fixed = args.has("fixed")
