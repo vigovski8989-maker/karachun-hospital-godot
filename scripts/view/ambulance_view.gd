@@ -8,6 +8,14 @@ var painted_bay := Node3D.new()
 var rear_doors: Array[Node3D] = []
 var stretchers := {}
 
+# How a stretcher is drawn, per patient: {pos, yaw, held, wait, k, from_pos, from_yaw}. It stands where it is until the
+# orderly has walked round to the handles and taken them (CharPuppet sets `held`), then it goes with his body. Before, it
+# followed his sim position: it leapt 1 m ahead and swung round by itself while he was still on his way to it.
+var rides := {}
+const GRIP_GAP := 1.12              # m from the middle of the stretcher back to the man at the handles
+const HANDLE := Vector3(.29, .95, -.79)   # the grip in the stretcher's own axes, the other one at -x
+const GRIP_WAIT := 2.0              # s he may take to get to the handles before the stretcher comes to him
+
 func _ready() -> void:
 	add_child(painted_bay)
 	add_child(van)
@@ -63,7 +71,7 @@ func _ready() -> void:
 		rear_doors.append(hinge)
 	van.hide()
 
-func sync(sim) -> void:
+func sync(sim, gdt := 0.0, view = null) -> void:
 	var a = sim.S.get("ambulance")
 	var partner = sim.S.get("partner_trip")
 	if not a and partner and partner.phase != "queued": a = partner
@@ -75,12 +83,19 @@ func sync(sim) -> void:
 		if not stretchers.has(p.id): stretchers[p.id] = _stretcher()
 		var trolley: Node3D = stretchers[p.id]
 		trolley.get_node("Cover").visible = p.state == "dead"
-		trolley.position = patient_position(sim, p)
-		trolley.rotation.y = patient_yaw(p)
+		var ride := _ride(sim, p, gdt, view)
+		trolley.position = ride.pos
+		trolley.rotation.y = ride.yaw
+		var lying = view.puppets.get(p.id) if view else null
+		if lying and lying.visible:   # placed before the orderly this frame: keep him on the stretcher
+			lying.position.x = ride.pos.x
+			lying.position.z = ride.pos.z
+			lying.rotation.y = ride.yaw
 	for id in stretchers.keys():
 		if current.has(id): continue
 		stretchers[id].queue_free()
 		stretchers.erase(id)
+		rides.erase(id)
 	visible = a != null or sim.first_room("intake") != null or not stretchers.is_empty()
 	painted_bay.visible = a != null or sim.first_room("intake") != null
 	van.visible = a != null
@@ -104,6 +119,67 @@ func sync(sim) -> void:
 func clear_stretchers() -> void:
 	for trolley in stretchers.values(): trolley.queue_free()
 	stretchers.clear()
+	rides.clear()
+
+# the ride of this orderly's patient, null if there is no stretcher yet
+func ride_of(e: Dictionary):
+	return rides.get(e.get("transport_patient"))
+
+static func _ahead(yaw: float) -> Vector3:
+	return Vector3(sin(yaw), 0, cos(yaw))
+
+# where the orderly stands to push
+static func behind(ride: Dictionary) -> Vector3:
+	return Vector3(ride.pos.x, 0, ride.pos.z) - _ahead(ride.yaw) * GRIP_GAP
+
+# the orderly takes the handles: from here the stretcher eases over to where his hands hold it
+static func grab(ride: Dictionary) -> void:
+	ride.merge({"held": true, "k": 0.0, "from_pos": ride.pos, "from_yaw": ride.yaw}, true)
+
+func _ride(sim, p: Dictionary, gdt: float, view) -> Dictionary:
+	var on_way: bool = p.get("transport", {}).get("moving", false)
+	var ride: Dictionary = rides.get(p.id, {})
+	if ride.is_empty():
+		ride = {"pos": patient_position(sim, p), "yaw": patient_yaw(p), "held": on_way and p.state != "dead", "wait": 0.0, "k": 1.0, "from_pos": Vector3.ZERO, "from_yaw": 0.0}
+		if p.state == "dead": ride.pos = Vector3(float(p.x) + .5, 0.0, float(p.y) + .5)
+		if not ride.held and p.get("transport") and p.transport.unload >= Sim.Transport.UNLOAD_TIME: ride.yaw = _free_yaw(view, ride.pos)
+		rides[p.id] = ride
+	if not on_way:
+		var rest := patient_position(sim, p)
+		if ride.held:
+			grab(ride)
+			ride.held = false
+		ride.wait = 0.0
+		# left half-way: it stays where it was let go; handed over at the gate or still coming out of the van: along with that
+		if not p.get("transport") or p.transport.unload < Sim.Transport.UNLOAD_TIME or rest.distance_to(ride.pos) > 1.8:
+			ride.k = minf(1.0, ride.k + gdt / .8)
+			var on := smoothstep(0.0, 1.0, ride.k)
+			ride.pos = rest if on >= 1.0 else ride.from_pos.lerp(rest, on)
+			ride.yaw = patient_yaw(p) if on >= 1.0 else lerp_angle(ride.from_yaw, patient_yaw(p), on)
+		return ride
+	var man = view.puppets.get(p.transport.carrier) if view else null
+	if man == null or not man.visible:   # off the screen: where the sim has it
+		ride.merge({"pos": patient_position(sim, p), "yaw": patient_yaw(p), "held": true, "k": 1.0}, true)
+		return ride
+	if not ride.held: return ride
+	var yaw: float = man.rotation.y
+	var at := Vector3(man.position.x, 0, man.position.z) + _ahead(yaw) * GRIP_GAP
+	ride.k = minf(1.0, ride.k + gdt / .4)
+	var k := smoothstep(0.0, 1.0, ride.k)
+	ride.pos = at if k >= 1.0 else ride.from_pos.lerp(at, k)
+	ride.yaw = yaw if k >= 1.0 else lerp_angle(ride.from_yaw, yaw, k)
+	return ride
+
+# how to stand a stretcher at this place: with free floor under it and room for the orderly behind it
+static func _free_yaw(view, at: Vector3) -> float:
+	if view == null: return 0.0
+	for yaw: float in [0.0, PI, PI * .5, -PI * .5]:
+		var clear := true
+		for m: float in [-GRIP_GAP, 1.0]:
+			var q := at + _ahead(yaw) * m
+			clear = clear and not view.nav_blocked(floori(q.x), floori(q.z))
+		if clear: return yaw
+	return 0.0
 
 static func patient_yaw(p: Dictionary) -> float:
 	return float(p.get("yaw", CharPuppet.dir_yaw(p.dir))) if p.get("transport", {}).get("moving", false) else 0.0
@@ -117,7 +193,7 @@ static func patient_position(sim, p: Dictionary) -> Vector3:
 		return center.lerp(back, smoothstep(0.0, Sim.Partner.BOARD_TIME, float(trip.get("time", 0.0))))
 	if p.transport.moving:
 		var yaw := patient_yaw(p)
-		return center + Vector3(sin(yaw), 0, cos(yaw)) * 1.02
+		return center + _ahead(yaw) * GRIP_GAP
 	var unload := float(p.transport.unload)
 	if unload < Sim.Transport.UNLOAD_TIME:
 		var rear := Vector3(center.x - 1.95, 0.28, float(sim.S.h) + 1.53)

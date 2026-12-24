@@ -51,6 +51,12 @@ func _run() -> void:
 	_check_bed("diag", 4)
 	for moment in [["down", 1.3], ["sat", 0.0], ["up", 1.0]]: _check_bed_seen_late(moment[0], moment[1])
 	for late in [false, true]: _check_blood_draw(late)
+	for speed in [1, 4]:
+		_check_stretcher(speed)
+		_check_medicine(speed)
+	_check_run_feet()
+	_check_inside_routes()
+	_check_way_behind_wall()
 	for fps in [30, 60]:
 		for speed in [1, 2, 4]: _check_avoidance(speed, fps)
 	await process_frame
@@ -742,6 +748,9 @@ func _check_blood_draw(late: bool) -> void:
 	var nearest := INF
 	var pushed := 0.0
 	var at_arm := INF
+	var tray_seen := false
+	var tray_gone := 0
+	var tube_from := -1.0
 	while p.t > 0.0:
 		if p.state == "enter":
 			if sim.move(p, gdt): p.state = "treat"; p.dir = spot.dir
@@ -750,6 +759,9 @@ func _check_blood_draw(late: bool) -> void:
 			sim.body_tick(p, gdt)
 		view.sync(gdt)
 		pushed = maxf(pushed, pp.sep_off.length())
+		tray_seen = tray_seen or np.carried_tray.visible
+		if tray_seen and not np.carried_tray.visible: tray_gone += 1
+		if tube_from < 0.0 and np.tube and np.tube.visible: tube_from = np.hand_world("hand_r").distance_to(np.carried_tray.global_position)
 		if pp._seat_w < .5: continue
 		var n: Vector3 = np.skel.to_global(np.skel.get_bone_global_pose(np.skel.find_bone("pelvis")).origin)
 		for bone in ["pelvis", "calf_l", "calf_r"]:
@@ -762,6 +774,138 @@ func _check_blood_draw(late: bool) -> void:
 	_check(nearest > .45, label + "the nurse stays clear of his body (%.2f m)" % nearest)
 	_check(at_arm < 1.0, label + "she gets to his arm (%.2f m)" % at_arm)
 	_check(pushed < .15, label + "nobody pushes him off the stool (%.2f m)" % pushed)
+	_check(tray_seen and tray_gone == 0, label + "the tray stays in her hand (gone for %d frames)" % tray_gone)
+	_check(tube_from >= 0.0 and tube_from < .25, label + "she takes the test tube off the tray (%.2f m from it)" % tube_from)
+	view.queue_free()
+
+# The orderly takes the stretcher by its handles and it goes with him: no leap at the start, no spin, hands on the
+# handles all the way, and someone standing in the way steps aside.
+func _check_stretcher(speed: int) -> void:
+	var set_up := _room_with("ward")
+	var sim: Sim = set_up[0]
+	var p: Dictionary = set_up[1]
+	var view: WorldView = set_up[4]
+	var label := "stretcher at x%d: " % speed
+	var gdt := FRAME * .56 * speed
+	var ward: Dictionary = sim.room_by_id(p.room)
+	ward.busy = null
+	var man: Dictionary = sim.hire("orderly", 0)
+	man.merge({"x": 25.0, "y": 18.0, "yaw": -PI / 2, "state": "idle", "path": [], "vs": null}, true)
+	p.merge({"x": 21.0, "y": 16.0, "path": []}, true)
+	Sim.Transport.request(sim, p, "ward")
+	var other: Dictionary = sim.spawnPatient()
+	var way: Array = Sim.Transport._handoff_path(sim, p, ward)
+	other.merge({"x": float(way[way.size() / 2].x), "y": float(way[way.size() / 2].y), "path": [], "state": "queue"}, true)   # in the way
+	view.sync(0.0)
+	var fastest := 0.0
+	var spin := 0.0
+	var off := []
+	var beside := INF
+	var was = null
+	var under_way := false
+	var t := 0.0
+	while p.get("transport") and t < 60.0:
+		t += gdt
+		sim.S.t += gdt
+		Sim.Transport.update_patient(sim, p, gdt)
+		Sim.Transport.dispatch(sim)
+		Sim.Transport.update_staff(sim, man, gdt)
+		if not p.get("transport"): break
+		view.sync(gdt)
+		var bed: Node3D = view.ambulance_view.stretchers[p.id]
+		if was != null:
+			var moved: float = (bed.position - was.origin).length()
+			fastest = maxf(fastest, moved / gdt)
+			spin = maxf(spin, absf(Sim.angd(bed.rotation.y, was.basis.get_euler().y)) / gdt)
+			under_way = under_way or (man.state == "stretcher_carry" and moved > .001)
+		was = bed.transform
+		if not under_way: continue
+		var by: CharPuppet = view.puppets[man.id]
+		for side in ["l", "r"]:
+			off.append(bed.to_local(by.hand_world("hand_" + side)).distance_to(Vector3(.29 if side == "l" else -.29, .95, -.79)))
+		var q: Vector3 = bed.to_local(view.puppets[other.id].position)
+		if q.z > -.5 and q.z < 1.2: beside = minf(beside, absf(q.x))
+	off.sort()
+	var half: float = off[off.size() / 2] if off.size() else INF
+	var most: float = off[int(off.size() * .95)] if off.size() else INF
+	print("  %s%.1f s, at most %.1f m/s and %.1f rad/s, hands %.2f m off the handles (95%%: %.2f), passes a man at %.2f m" % [label, t, fastest, spin, half, most, beside])
+	_check(t < 60.0 and off.size() > 60 / speed, label + "it gets there")
+	_check(fastest < 8.0, label + "it does not leap (%.1f m/s)" % fastest)
+	_check(spin < 3.6, label + "it does not spin (%.1f rad/s)" % spin)
+	_check(half < .12 and most < .22, label + "his hands are on the handles (%.2f m, 95%%: %.2f)" % [half, most])
+	_check(beside > .4, label + "a man in the way steps aside (%.2f m)" % beside)
+	view.queue_free()
+
+# At the pharmacy counter the tray is put down and picked up again, never gone or thrown, and the medicine comes off it.
+func _check_medicine(speed: int) -> void:
+	var set_up := _room_with("pharmacy")
+	var sim: Sim = set_up[0]
+	var p: Dictionary = set_up[1]
+	var view: WorldView = set_up[4]
+	var label := "medicine at x%d: " % speed
+	var gdt := FRAME * .56 * speed
+	p.tT = 6.0; p.t = 6.0
+	view.sync(0.0)
+	var np: CharPuppet = view.puppets[set_up[2].id]
+	var gone := 0
+	var seen := false
+	var fastest := 0.0
+	var was := Vector3.INF
+	var from := -1.0
+	var gestures := 0
+	var clip := ""
+	var on_desk := 0
+	var after := 0.0
+	while after < 1.0:
+		if p.state == "enter":
+			if sim.move(p, gdt): p.state = "treat"; p.dir = set_up[3].dir
+		elif p.state == "treat":
+			p.t -= gdt
+			if p.t <= 0.0: p.state = "seek"; p.room = null
+		else: after += gdt
+		view.sync(gdt)
+		var tray: Node3D = np.carried_tray
+		seen = seen or tray.visible
+		if seen and not tray.visible: gone += 1
+		if tray.visible and was.is_finite(): fastest = maxf(fastest, tray.global_position.distance_to(was) / gdt)
+		was = tray.global_position if tray.visible else Vector3.INF
+		if from < 0.0 and np.pill and np.pill.visible: from = np.hand_world("hand_r").distance_to(tray.global_position)
+		if tray.visible and tray.global_position.distance_to(np.hand_world("hand_l")) > .15: on_desk += 1
+		if np.cur != clip:
+			clip = np.cur
+			if clip == "PickUp_Table": gestures += 1
+	print("  %stray gone for %d frames, at most %.1f m/s, %d frames on the counter; medicine %.2f m from it; %d gestures" % [label, gone, fastest, on_desk, from, gestures])
+	_check(gone == 0, label + "the tray does not vanish (%d frames)" % gone)
+	_check(fastest < 8.0, label + "the tray is not thrown about (%.1f m/s)" % fastest)
+	_check(on_desk * gdt > 2.0, label + "it stands on the counter meanwhile (%.1f s)" % (on_desk * gdt))
+	_check(from >= 0.0 and from < .45, label + "the medicine comes off the tray (%.2f m)" % from)
+	_check(gestures == 2, label + "she puts it down and picks it up (%d gestures)" % gestures)
+	view.queue_free()
+
+# The run clip is cut down to the speed people run at: the foot on the ground stays about where it is.
+func _check_run_feet() -> void:
+	var sim := _sim()
+	var view := _view(sim)
+	var e: Dictionary = sim.hire("nurse", 0)
+	e.merge({"x": 12.0, "y": 16.45, "yaw": PI / 2, "dir": 0, "path": [{"x": 22.0, "y": 16.45}]}, true)
+	view.sync(0.0)
+	var p: CharPuppet = view.puppets[e.id]
+	var gdt := FRAME * .56
+	var was := {}
+	var slides := []
+	while not e.path.is_empty():
+		sim.move(e, gdt, 3.0)
+		view.sync(gdt)
+		if p.cur != "Jog_Fwd" or e.x < 14.0: continue
+		for side in ["l", "r"]:
+			var ball: Vector3 = p.skel.to_global(p.skel.get_bone_global_pose(p.skel.find_bone("ball_" + side)).origin)
+			var phase := fposmod(p.ap.current_animation_position / p.ap.current_animation_length - (.5 if side == "r" else 0.0), 1.0)
+			if was.has(side) and phase > .04 and phase < .19: slides.append((ball - was[side]).slide(Vector3.UP).length() / gdt)   # when the clip has it on the ground
+			was[side] = ball
+	slides.sort()
+	var slide: float = slides[slides.size() / 2] if slides.size() else INF
+	print("  running, the foot on the ground slides at %.2f m/s" % slide)
+	_check(slide < .8, "a running foot holds the ground (%.2f m/s)" % slide)
 	view.queue_free()
 
 func _check_avoidance(speed: int, fps: int) -> void:
@@ -798,3 +942,36 @@ func _check_avoidance(speed: int, fps: int) -> void:
 	_check(max_steer > .05 and min_distance >= .38, "head-on walkers sidestep without intersecting" + at)
 	_check(max_over_base <= WorldView.SEP_SPEED * gdt + .001, "sidestep stays within the per-frame speed limit" + at)
 	view.queue_free()
+
+# The front wall has no tile of its own: the way from one place in the hall to another must not lead over the apron outside,
+# even where it is the shorter one.
+func _check_inside_routes() -> void:
+	var sim := _sim()
+	var last: int = int(sim.S.h) - 1
+	var x: int = int(sim.S.ent.x) + 5
+	for y in range(last - 3, last + 1): sim.S.items.append({"type": "bin", "x": x, "y": y, "fp": [1, 1]})   # a row from the front wall inwards
+	var view := _view(sim)
+	var shut := range(last - 3, last + 1).all(func(y: int) -> bool: return view.nav_blocked(x, y))
+	var way: Array[Vector2i] = view.nav_tiles(Vector2i(x - 1, last), Vector2i(x + 1, last))
+	_check(shut and not way.is_empty() and not way.any(func(q: Vector2i) -> bool: return q.y > last), "the way inside does not go round by the street (%s)" % [way])
+	way = view.nav_tiles(Vector2i(x - 1, last), Vector2i(x - 1, last + 1))
+	_check(not way.is_empty(), "the apron can still be walked to")
+
+# A man in the way of a stretcher steps aside when he can see it, not when it comes towards the wall he stands behind.
+func _check_way_behind_wall() -> void:
+	var set_up := _room_with("ward")
+	var man: Dictionary = set_up[2]
+	var view: WorldView = set_up[4]
+	view.sync(0.0)
+	var puppet: CharPuppet = view.puppets[man.id]
+	var tried := 0
+	for y in range(9, 14):   # the room's left wall is x = 8
+		if [7, 6, 5, 9].any(func(x: int) -> bool: return view.nav_blocked(x, y)) or not view.nav_blocked(8, y): continue
+		tried += 1
+		for case: Array in [[9.5, 7.5, false, "behind the wall"], [7.5, 5.5, true, "in the hall"]]:
+			puppet.position = Vector3(case[0], 0, y + .5)
+			puppet.sep_off = Vector3.ZERO
+			var push := {}
+			view._clear_way({"pos": Vector3(case[1], 0, y + .5), "yaw": PI * .5}, [puppet], [false] as Array[bool], push)
+			_check(push.has(puppet) == case[2], "a stretcher comes at a man %s: he %s (row %d)" % [case[3], "steps aside" if case[2] else "stays", y])
+	_check(tried > 0, "there is a wall to try it at")

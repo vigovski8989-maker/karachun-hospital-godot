@@ -804,7 +804,7 @@ func _view_parts(gdt: float) -> void:
 		["litter+wc+heat", func(): v._sync_dirty_wc(gdt); v._sync_litter(gdt); v._sync_heatmap(gdt)],
 		["machines+ruins+ghosts", func(): v._sync_machine_wear(gdt); v._sync_ruins(gdt); v._sync_ghosts(gdt); v._sync_tryst_scene(gdt)],
 		["fx+ambulance+street", func():
-			v._tick_projectiles(maxf(gdt, 0.016)); v.ambulance_view.sync(v.sim)
+			v._tick_projectiles(maxf(gdt, 0.016)); v.ambulance_view.sync(v.sim, gdt, v)
 			if v.street_life: v.street_life.sync(v.sim, gdt)],
 		["markers+rooms+emotes", func():
 			v._sync_markers()

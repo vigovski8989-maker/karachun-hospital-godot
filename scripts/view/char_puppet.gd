@@ -52,7 +52,9 @@ const TIRED_FULL := 88.0
 const TIRED_ARMS := .5       # share of the arm swing taken away
 const STOOP_ARMS := .35
 var _walk_w := 0.0           # 0..1, eased: how much of the walking posture is on
-const JOG_SPEED := 2.6     # m/s of Jog_Fwd at scale 1 (not verified: its feet don't read as planted; Walk measured 0.98)
+const JOG_SPEED := 2.4     # m/s of Jog_Fwd at scale 1 with the leg swing cut to RUN_SWING (the clip itself covers 6.3)
+const RUN_SWING := .42     # people here hurry at 2.2 m/s or so; the full swing at that speed is a slow-motion leap, feet sliding 3 m/s
+static var run_swing := RUN_SWING
 static var jog_speed := JOG_SPEED   # what the gait match divides by; harness/motion_reel.gd --jogspeed tries others
 # Frame-rate independent smoothing: the share of the remaining gap to close in gdt seconds of game time.
 # The old per-frame forms (minf(1, gdt * k + c)) turned faster at high frame rates and slower at 30 FPS;
@@ -73,6 +75,18 @@ var _chart_grip := Vector3.ZERO
 var _chart_fingers: Array[Vector2i] = []
 var carried_tray: Node3D
 var tray_rest := 0.
+# The nurse's tray does not vanish from her hand and come back out of the air. At the pharmacy counter she puts it down,
+# takes the medicine off it, and picks it up again when the patient has his (PickUp_Table, both times); at a patient's arm
+# in the lab it stays in her left hand, and the test tube comes off it and goes back to it.
+const DESK_TIME := .83       # s, the length of PickUp_Table
+const DESK_TOUCH := .3       # s into it the hand is on the counter
+const DESK_SPOT := Vector3(.38, .895, .31)   # the wrist over the counter, beside the keyboard and mouse (her own axes)
+var desk_t := -1.0           # time into the gesture, -1 = none
+var desk_done := 0           # 1 = the tray went down for this patient, 2 = and was picked up again
+var desk_for := -1           # which patient
+var tray_desk = null         # Transform3D of the tray on the counter
+var draw_t := 0.0            # s since she began to take the tube off the tray
+var draw_w := 0.0            # right hand at the tray
 var nurse_shadow: MeshInstance3D
 var ref_surface_mesh: MeshInstance3D
 var ref_surface_mat: StandardMaterial3D
@@ -954,7 +968,20 @@ func _run_on(v: float, gdt: float) -> bool:
 	return _running
 
 func is_fixed() -> bool:
-	return (seated or lab_sit) and (_seat_w > 0.3 or lie_k > 0.05)
+	return pushing or at_handles or (seated or lab_sit) and (_seat_w > 0.3 or lie_k > 0.05)
+
+# An orderly with a stretcher (AmbulanceView.rides): he walks round to the handles, takes them, and from then on the
+# stretcher goes with his body. He turns slower, others step aside for him, and he walks at any speed: the run clip swings
+# the arms and needs a longer stride than there is room for behind the wheels.
+var pushing := false
+var at_handles := false      # there already, waiting to go
+var _run_w := 0.0            # the run clip is on
+var push_w := 0.0            # hands on the handles, leaning into them
+var _rounds_bed := false     # on the way round to the handles: not through the stretcher
+const PUSH_TURN := 3.0       # rad/s
+const PUSH_LEAN := .09       # rad, each of two joints of the spine
+const BED_DETOUR := 6        # tiles more than straight past the stretcher
+const AMBULANCE = preload("res://scripts/view/ambulance_view.gd")
 # view-only walk (lab nurse goes round the counter): sim position stays at the staff spot
 var vw_pos = null
 var vw_pts = []
@@ -1128,7 +1155,7 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false, body_v 
 		var out := Vector3(_nav_exit.x - nav_pos.x, 0, _nav_exit.z - nav_pos.z)
 		var stride_out := minf(out.length(), 1.5 * gdt)
 		if out.length() > .0001:
-			if face_travel: _nav_yaw = rotate_toward(rotation.y, atan2(out.x, out.z), Sim.TURN_W * gdt)
+			if face_travel: _nav_yaw = rotate_toward(rotation.y, atan2(out.x, out.z), (PUSH_TURN if pushing else Sim.TURN_W) * gdt)
 			nav_pos += out.normalized() * stride_out
 		if out.length() - stride_out < .001:
 			_nav_escape = false
@@ -1161,7 +1188,7 @@ func _nav(sim, view, desired: Vector3, gdt: float, face_travel := false, body_v 
 			continue
 		if face_travel and Vector2(dv.x, dv.z).length() > .012:
 			var wanted := atan2(dv.x, dv.z)
-			if is_inf(_nav_yaw): _nav_yaw = rotate_toward(rotation.y, wanted, Sim.TURN_W * gdt)
+			if is_inf(_nav_yaw): _nav_yaw = rotate_toward(rotation.y, wanted, (PUSH_TURN if pushing else Sim.TURN_W) * gdt)
 			if absf(Sim.angd(wanted, _nav_yaw)) > Sim.WALK_ANGLE:
 				_nav_turning = true
 				break
@@ -1525,6 +1552,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	_sync_frame = process_frame
 	retch_t = maxf(0.0, retch_t - gdt)
 	reach_r = Vector3.INF; reach_world = Vector3.INF; reach_w = 0.0; reach_left = false; clip_w = 0.0
+	draw_w = 0.0
+	var drawing := false
 	seated = vs != null
 	lab_sit = false
 	shock_t = maxf(0.0, shock_t - gdt)
@@ -1533,8 +1562,9 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		if e.get("body") == "carry": tgt.y = 0.95
 		if cur == anim_name("Death01") and ap.current_animation_position >= ap.current_animation_length - 0.08: spd = 0.0
 	elif st == "stretcher" or (st in ["partner_wait", "partner_board"] and e.get("board_on_stretcher")) or (st == "dead" and e.get("transport", {}).get("moving", false)):
-		tgt = view.ambulance_view.patient_position(sim, e)
-		yaw = view.ambulance_view.patient_yaw(e)
+		var bed = view.ambulance_view.rides.get(e.id)
+		tgt = Vector3(bed.pos.x, bed.pos.y, bed.pos.z) if bed else view.ambulance_view.patient_position(sim, e)
+		yaw = bed.yaw if bed else view.ambulance_view.patient_yaw(e)
 		want_lie = 1.0
 		lie_h = 0.79
 		lie_direct = true
@@ -1702,7 +1732,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	elif e.get("oa") or e.get("wash"):
 		anim = "Interact"
 	elif moving:
-		anim = "Jog_Fwd" if _run_on(v, gdt) else "Walk"
+		anim = "Jog_Fwd" if _run_on(v, gdt) and not pushing else "Walk"
 		spd = clampf(v / (WALK_SPEED if anim != "Jog_Fwd" else jog_speed), 0.35, 1.8)
 	elif e.get("turning"):
 		anim = "Walk"; spd = 0.5
@@ -1778,7 +1808,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 						break
 		var transfer = sim.pat_by_id(e.get("receive_patient")) if float(e.get("receive_until", 0.0)) > sim.S.t else null
 		if p == null and transfer and transfer.get("transport"):
-			var incoming: Vector3 = view.ambulance_view.patient_position(sim, transfer)
+			var bed = view.ambulance_view.rides.get(transfer.id)
+			var incoming: Vector3 = bed.pos if bed else view.ambulance_view.patient_position(sim, transfer)
 			var toward: Vector3 = incoming - tgt
 			anim = "Interact" if e.type == "nurse" else "Idle_Talking"
 			if Vector2(toward.x, toward.z).length() > .1: yaw = atan2(toward.x, toward.z)
@@ -1792,7 +1823,14 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			match r.type:
 				"pharmacy":
 					anim = "Interact" if qq > .4 and qq < .86 else "Idle_Talking"
-					show_pill = qq > .3 and qq < .8
+					var desk := _desk_yaw(view, tgt) if carried_tray else INF
+					if is_inf(desk):
+						show_pill = qq > .3 and qq < .8
+					else:
+						_serve(p.id, qq, absf(Sim.angd(desk, rotation.y)) < .12)
+						# to the counter while the tray goes down or comes up, wherever the patient stands
+						if desk_t >= 0.0 or (desk_done == 0 and qq > .14) or (desk_done == 1 and qq > .83): yaw = lerp_angle(rotation.y, desk, ease_k(gdt, 10.9))
+						show_pill = tray_desk != null and desk_done == 1 and qq > .24 and qq < .8
 				"surgery", "neurosurgery", "transplant":
 					var role_window := Vector2(.18, .83)
 					match duty.type:
@@ -1858,9 +1896,17 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 							if vw_pos != null: dh = hw - vw_pos
 							yaw = lerp_angle(rotation.y, atan2(dh.x, dh.z), ease_k(gdt, 12.0))
 							anim = "Interact"
-							show_tube = vw_arr_t > .5
 							reach_world = hw + Vector3(0, .06, 0)
-							reach_w = ease01(vw_arr_t / .5) * ease01((qq - .14) / .08) * (1.0 - ease01((qq - .74) / .08))
+							if carried_tray == null:
+								show_tube = vw_arr_t > .5
+								reach_w = ease01(vw_arr_t / .5) * ease01((qq - .14) / .08) * (1.0 - ease01((qq - .74) / .08))
+							else:
+								if qq > .1: draw_t += gdt
+								var back := ease01((qq - .75) / .05)
+								reach_w = ease01((draw_t - .26) / .26) * (1.0 - back)
+								draw_w = ease01(draw_t / .22) * (1.0 - reach_w) * (1.0 - ease01((qq - .81) / .03))
+								show_tube = draw_t > .24 and qq < .81
+								drawing = true
 					elif vw_goal == "pat": _vw_go_home(sim, tgt, view)
 				"ward", "icu", "derma":
 					anim = "Interact" if fmod(qq * 3.0, 1.0) < .35 else "Idle"
@@ -2022,6 +2068,22 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if speech and not moving and st not in ["enter", "treat", "dead", "escort", "crisis"]:
 		if vs == null: anim = "Idle_Talking"
 		elif vs.ph == "sat" and vs.pose == "sit": anim = "Sitting_Talking"
+	var ride = view.ambulance_view.ride_of(e) if view and is_staff and st.begins_with("stretcher_") else null
+	pushing = ride != null and ride.held and st != "stretcher_pickup"
+	at_handles = false
+	var to_handles: bool = ride != null and not pushing and (st != "stretcher_pickup" or e.path.size() <= 3)
+	if to_handles:
+		tgt = view.ambulance_view.behind(ride)
+		if not _rounds_bed:
+			# round the stretcher; past it in a passage one tile wide, where the only way round is through the whole hospital
+			var bed_tile := _tile_at(ride.pos)
+			var past: int = view.nav_tiles(_tile_at(position), _tile_at(tgt)).size()
+			var way_round: int = view.nav_tiles(_tile_at(position), _tile_at(tgt), bed_tile).size()
+			_keep_off = bed_tile if way_round > 0 and way_round <= past + BED_DETOUR else Vector2i.MIN
+			_rounds_bed = true
+	elif _rounds_bed:   # taken, or the transfer was called off on the way
+		_keep_off = Vector2i.MIN
+		_rounds_bed = false
 	# view-side: a walking body stops at the edge of solid furniture instead of walking through it
 	if vs == null and lie_k < 0.05 and vw_pos == null and view and st not in ["dead", "ambulance_walkout", "stretcher"]:
 		var tx = int(floor(tgt.x)); var tz = int(floor(tgt.z))
@@ -2079,16 +2141,18 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	elif vs == null and not wc_gesture and lie_k < 0.05 and vw_pos == null and st not in ["dead", "ambulance_walkout", "stretcher", "partner_board"] and view and e.get("body") == null:
 		var normal_walk: bool = st != "treat" and not e.get("oa") and not e.get("wash")
 		var from: Vector3 = nav_pos if nav_pos != null else position - sep_off
-		var ahead := _ahead_of_sim(sim, e, from)
+		var ahead := _ahead_of_sim(sim, e, from) if ride == null else Vector3.INF
 		var leads := ahead.is_finite()
-		var np = _nav(sim, view, ahead if leads else tgt, gdt, normal_walk, v if follow_body and moving else 0.0, LEAD_PACE if leads else 0.0)
+		var pace := LEAD_PACE if leads else 0.0
+		if pushing: pace = maxf(.8, v) + clampf(from.distance_to(tgt) - .05, 0.0, .6)
+		var np = _nav(sim, view, ahead if leads else tgt, gdt, normal_walk, v if follow_body and moving else 0.0, pace)
 		var step: float = Vector2(np.x - from.x, np.z - from.z).length()
 		if normal_walk and not is_inf(_nav_yaw):
 			yaw = _nav_yaw
 			if _nav_turning and step < .001:
 				anim = "Walk"; spd = .5
 			elif (step > .003 or (leads and step > 0.0)) and (np.distance_to(tgt) > .12 or not moving):
-				if follow_body and moving and _running:
+				if follow_body and moving and _running and not pushing:
 					anim = "Jog_Fwd"
 					spd = clampf(step / maxf(.001, gdt * jog_speed), .5, 1.6)
 				else:
@@ -2098,6 +2162,15 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			anim = "Walk"; spd = .5
 		elif normal_walk and moving and step < .001:
 			anim = "Idle"
+		if to_handles:
+			var there: bool = Vector2(np.x - tgt.x, np.z - tgt.z).length() < .06
+			if there:
+				yaw = rotate_toward(rotation.y, ride.yaw, Sim.TURN_W * gdt)
+				anim = "Walk" if absf(Sim.angd(ride.yaw, yaw)) > .08 else "Idle"
+				spd = .5 if anim == "Walk" else 1.0
+			if st != "stretcher_pickup": ride.wait += gdt
+			if st != "stretcher_pickup" and there and anim == "Idle" or ride.wait > AMBULANCE.GRIP_WAIT: AMBULANCE.grab(ride)
+			at_handles = there and anim == "Idle"
 		tgt = np
 	else:
 		nav_pos = null; nav_pts = []
@@ -2128,7 +2201,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			print("THRU ", kind, " ", st, " ", bi.k if bi else "wall", " vw ", vw_pos != null, " vs ", vs.pose + ":" + vs.ph if vs else "-")
 			if OS.get_environment("DBG_THRU") == "2": print("  THRUD id ", eid, " tgt ", tgt, " e ", e.x, ",", e.y, " navpts ", nav_pts, " anim ", anim, " lie ", lie_k, " sw ", _seat_w, " path ", e.get("path"))
 	if vs == null and st != "dead" and has_previous_pose:
-		yaw = rotate_toward(rotation.y, yaw, Sim.TURN_W * gdt)
+		yaw = rotate_toward(rotation.y, yaw, (PUSH_TURN if pushing else Sim.TURN_W) * gdt)
 	rotation.y = yaw
 	if show_pill or pill: _pill().visible = show_pill
 	if want_mop or mop_node: _mop().visible = want_mop
@@ -2179,13 +2252,20 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 				else: spd = clampf(_gait_v / (jog_speed * size_k), .5, 1.6)
 		else:
 			_gait_v = -1.0
+	if carried_tray: anim = _desk_step(anim, gdt, moving or st != "work" or vs != null)
+	if desk_t >= 0.0: spd = 1.0
+	if not drawing: draw_t = 0.0
 	play(anim, spd, .25 if has_previous_pose else 0.)
+	push_w = move_toward(push_w, 1.0 if pushing or at_handles else 0.0, gdt * 5.0)
+	_run_w = move_toward(_run_w, 1.0 if cur == "Jog_Fwd" else 0.0, gdt * 5.0)
 	_walk_w = move_toward(_walk_w, 1.0 if cur == "Walk" and body_v > .1 and not cue.get("active", false) else 0.0, gdt * 3.0)
 	if carried_chart:
 		chart_rest = move_toward(chart_rest, 1. if cur in ["Idle", "Idle_Loop"] and not seated and not want_mop else 0., gdt * 3.)
 	if carried_tray:
 		var on_break: bool = st in ["torest", "rest", "tocoffee", "coffee"]
 		var tray_ok: bool = not on_break and not seated and not lab_sit and not want_mop and lie_k < .05 and not want_mask and not show_pill and not show_tube and clip_w <= .01 and reach_w <= .01 and (cur in [anim_name("Walk"), anim_name("Idle"), anim_name("Idle_Loop"), anim_name("Idle_Talking")])
+		if tray_desk != null: tray_ok = false
+		elif drawing or desk_t >= 0.0: tray_ok = true
 		tray_rest = move_toward(tray_rest, 1. if tray_ok else 0., gdt * 4.5)
 	var is_sit_talk: bool = seated and _seat_w > 0.6 and cur == anim_name("Sitting_Talking")
 	talk_sit_w = move_toward(talk_sit_w, 1.0 if is_sit_talk else 0.0, gdt * 4.5)
@@ -2223,16 +2303,27 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			_ik2("upperarm_r", "hand_r", local_to_rig * Vector3(-.256,.867,.02), chart_rest * .70,
 				local_to_rig.basis * Vector3(-.52,-.45,-.64))
 			_grip_chart(chart_rest)
-		if tray_rest > .01 and reach_w <= .01:
+		if tray_rest > .01 and (reach_w <= .01 or drawing):
 			var local_to_rig2 := skel.global_transform.affine_inverse() * global_transform
 			_ik2("upperarm_l", "hand_l", local_to_rig2 * Vector3(.175, .975, .185), tray_rest * .88,
 				local_to_rig2.basis * Vector3(.18, -.55, -.65))
 			if not moving and cur in [anim_name("Idle"), anim_name("Idle_Loop")]:
 				_ik2("upperarm_r", "hand_r", local_to_rig2 * Vector3(-.215, .855, .03), tray_rest * .68,
 					local_to_rig2.basis * Vector3(-.48, -.45, -.64))
-		if st in ["stretcher_carry", "stretcher_handoff"]:
-			_reach("upperarm_l", "hand_l", to_global(Vector3(.29, .92, .27)), .92)
-			_reach("upperarm_r", "hand_r", to_global(Vector3(-.29, .92, .27)), .92)
+		if desk_t >= 0.0 or draw_w > .01:
+			var to_rig := skel.global_transform.affine_inverse() * global_transform
+			if desk_t >= 0.0:
+				var down := ease01((desk_t - .08) / (DESK_TOUCH - .1)) * (1.0 - ease01((desk_t - DESK_TOUCH - .04) / .3))
+				_ik2("upperarm_l", "hand_l", to_rig * DESK_SPOT, down, to_rig.basis * Vector3(.4, -.5, -.5))
+				# the other hand takes the medicine off the tray, or hangs: the clip throws it behind her back
+				var other := Vector3(-.215, .87, .06)
+				if desk_done == 1: other = (DESK_SPOT + Vector3(-.19, .07, .02)).lerp(Vector3(-.17, 1.02, .27), ease01((desk_t - DESK_TOUCH - .04) / .24))
+				_ik2("upperarm_r", "hand_r", to_rig * other, ease01(desk_t / .2) * (1.0 - ease01((desk_t - .6) / (DESK_TIME - .6))), to_rig.basis * Vector3(-.5, -.5, -.4))
+			if draw_w > .01: _ik2("upperarm_r", "hand_r", to_rig * (carried_tray.position + Vector3(-.10, .06, .02)), draw_w, to_rig.basis * Vector3(-.5, -.5, -.4))
+		if push_w > .01:
+			var grip: Vector3 = AMBULANCE.HANDLE + Vector3(0, 0, AMBULANCE.GRIP_GAP)
+			_reach("upperarm_l", "hand_l", to_global(grip), push_w)
+			_reach("upperarm_r", "hand_r", to_global(grip * Vector3(-1, 1, 1)), push_w)
 		if reach_w > 0.01:
 			var tw = reach_world if reach_world != Vector3.INF else (global_transform * reach_r if reach_r != Vector3.INF else Vector3.INF)
 			if tw != Vector3.INF:
@@ -2256,8 +2347,9 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if carried_chart:
 		carried_chart.visible = not seated and not want_mop and not want_mask and clip_w <= .01 and reach_w <= .01 and cur in ["Walk", "Idle", "Idle_Loop"]
 	if carried_tray:
-		carried_tray.visible = tray_rest > .45
-		if carried_tray.visible:
+		carried_tray.visible = tray_rest > .45 or tray_desk != null
+		if tray_desk != null: carried_tray.global_transform = tray_desk
+		elif carried_tray.visible:
 			carried_tray.position = to_local(hand_world("hand_l")) + Vector3(-.015, .010, .018)
 			carried_tray.rotation = Vector3(0, .14, 0)
 	if nurse_shadow:
@@ -2387,6 +2479,7 @@ func _sync_elder_cane(sim, e: Dictionary, st: String, moving: bool) -> void:
 	cane_node.global_transform = Transform3D(Basis(x_ax, y_ax * cane_len, z_ax), hand_pos)
 
 func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> void:
+	if _run_w > .01 and run_swing < 1.0: _shorten_stride((1.0 - run_swing) * _run_w)
 	if skel == null or st == "dead":
 		return
 	_sync_elder_cane(sim, e, st, moving)
@@ -2400,6 +2493,10 @@ func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> vo
 	var h_scale: float = model.scale.y if model != null else 1.0
 
 	if is_staff:
+		if push_w > .01:
+			DisCue._rot(self, "spine_01", side, PUSH_LEAN * push_w)
+			DisCue._rot(self, "spine_02", side, PUSH_LEAN * push_w)
+			DisCue._rot(self, "neck_01", side, -PUSH_LEAN * push_w)
 		var fat_val: float = float(e.get("fat", 0.0))
 		if fat_val >= 68.0:
 			var tired_w: float = clampf((fat_val - 68.0) / 30.0, 0.0, 1.0)
@@ -2467,11 +2564,22 @@ func _calm_arm(arm: String, k: float) -> void:
 		skel.set_bone_pose_rotation(bone, skel.get_bone_pose_rotation(bone).slerp(mean, k))
 		rot_saved[bone] = [base, skel.get_bone_pose_rotation(bone)]
 
+# Takes the share k of the run clip's swing out of the legs, as _calm_arm does for the arms.
+func _shorten_stride(k: float) -> void:
+	for part in ["thigh_l", "calf_l", "thigh_r", "calf_r"]:
+		var bone: int = skel.find_bone(part)
+		var mean = walk_mean(part, "Jog_Fwd")
+		if bone < 0 or mean == null: continue
+		var base: Quaternion = rot_saved[bone][0] if rot_saved.has(bone) else skel.get_bone_pose_rotation(bone)
+		skel.set_bone_pose_rotation(bone, skel.get_bone_pose_rotation(bone).slerp(mean, k))
+		rot_saved[bone] = [base, skel.get_bone_pose_rotation(bone)]
+
 static var _walk_mean := {}
-static func walk_mean(bone: String) -> Variant:
-	if _walk_mean.has(bone): return _walk_mean[bone]
+static func walk_mean(bone: String, of := "Walk") -> Variant:
+	var key := bone if of == "Walk" else of + ":" + bone
+	if _walk_mean.has(key): return _walk_mean[key]
 	var out = null
-	var clip: Animation = lib().get_animation("Walk") if lib().has_animation("Walk") else null
+	var clip: Animation = lib().get_animation(of) if lib().has_animation(of) else null
 	for ti in (clip.get_track_count() if clip else 0):
 		if clip.track_get_type(ti) != Animation.TYPE_ROTATION_3D or not str(clip.track_get_path(ti)).ends_with(":" + bone): continue
 		var first := clip.rotation_track_interpolate(ti, 0.0)
@@ -2482,7 +2590,7 @@ static func walk_mean(bone: String) -> Variant:
 			sum += Vector4(q.x, q.y, q.z, q.w)
 		out = Quaternion(sum.x, sum.y, sum.z, sum.w).normalized()
 		break
-	_walk_mean[bone] = out
+	_walk_mean[key] = out
 	return out
 
 func _hose(mach, to_boot := false) -> void:
@@ -2567,6 +2675,51 @@ func _surg_drape() -> Node3D:
 		add_child(surg_drape_node)
 		surg_drape_node.visible = false
 	return surg_drape_node
+# which way the counter is from her place, INF if there is none beside it
+func _desk_yaw(view, at: Vector3) -> float:
+	if view == null: return INF
+	for i in 4:
+		var face := i * PI * .5
+		var it = view.item_at_tile(floori(at.x + sin(face)), floori(at.z + cos(face)))
+		if it != null and str(it.k) == "recdesk": return face
+	return INF
+
+func _serve(patient: int, q: float, faces_it: bool) -> void:
+	if desk_for != patient:
+		desk_for = patient
+		desk_done = 1 if tray_desk != null else 0
+	if desk_t >= 0.0: return
+	if desk_done == 0 and q > .22 and (faces_it or q > .34):
+		desk_done = 1
+		if q < .34: desk_t = 0.0
+		else: tray_desk = _tray_place()   # first seen in the middle of it
+	elif desk_done == 1 and q > .87 and tray_desk != null and faces_it:
+		desk_done = 2
+		desk_t = 0.0
+
+func _tray_place() -> Transform3D:
+	return global_transform * Transform3D(Basis(Vector3.UP, .14), DESK_SPOT + Vector3(-.015, -.03, .018))
+
+func _desk_step(anim: String, gdt: float, leaves: bool) -> String:
+	if leaves or (desk_t < 0.0 and tray_desk != null and desk_done == 1 and anim == "Idle"):   # called away, or the patient is gone
+		desk_t = -1.0
+		if tray_desk != null and not leaves:
+			desk_done = 2
+			desk_t = 0.0
+		else: tray_desk = null
+	if desk_t < 0.0: return anim
+	var was := desk_t
+	desk_t += gdt
+	if was < DESK_TOUCH and desk_t >= DESK_TOUCH:
+		if desk_done == 1: tray_desk = _tray_place()
+		else:
+			tray_desk = null
+			tray_rest = 1.0
+	if desk_t >= DESK_TIME:
+		desk_t = -1.0
+		return anim
+	return "PickUp_Table"
+
 func _tube() -> Node3D:
 	if tube == null:
 		tube = Node3D.new()

@@ -190,7 +190,7 @@ func sync(gdt: float) -> void:
 	_sync_ghosts(gdt)
 	_sync_tryst_scene(gdt)
 	_tick_projectiles(maxf(gdt, 0.016))
-	ambulance_view.sync(sim)
+	ambulance_view.sync(sim, gdt, self)
 	if street_life: street_life.sync(sim, gdt)
 	_sync_markers()
 	if gdt > 0.0: _anim_rooms(gdt)
@@ -359,6 +359,7 @@ func _sync_markers() -> void:
 var _tiles = {}
 var _tiles_n = -1
 var _nav_grid: AStarGrid2D
+var _nav_inside: AStarGrid2D   # the same without the apron
 # 0.9.9: tiles a body may not stand in or cross (walls, holes, solid furniture, chairs). Seats are entered via vs.
 func nav_blocked(x: int, y: int) -> bool:
 	# Memoised per tile: the raw test walks every room (sim.roomAt) and puppets ask it dozens of
@@ -424,24 +425,32 @@ func nav_open(x: int, y: int) -> bool:
 
 func nav_tiles(start: Vector2i, goal: Vector2i, keep_off := Vector2i.MIN) -> Array[Vector2i]:
 	if _nav_grid == null:
-		_nav_grid = AStarGrid2D.new()
-		_nav_grid.region = Rect2i(0, 0, sim.S.w, sim.S.h + 2)
-		_nav_grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
-		_nav_grid.update()
-		for y in _nav_grid.region.size.y:
-			for x in _nav_grid.region.size.x:
-				if nav_blocked(x, y): _nav_grid.set_point_solid(Vector2i(x, y))
-	if not _nav_grid.region.has_point(start) or not _nav_grid.region.has_point(goal): return []
+		_nav_grid = _new_grid(int(sim.S.h) + 2)
+		_nav_inside = _new_grid(int(sim.S.h))
+	# The apron before the entrance is on the grid for those who wait there, but the front wall is between it and the hall:
+	# whoever walks from one place inside to another does not go round by the street.
+	var grid: AStarGrid2D = _nav_inside if start.y < int(sim.S.h) and goal.y < int(sim.S.h) else _nav_grid
+	if not grid.region.has_point(start) or not grid.region.has_point(goal): return []
 	# A model can start on its seat tile after loading or just standing up.
 	# Allow exiting that tile without making it passable to anyone else.
-	var was_solid := _nav_grid.is_point_solid(start)
-	if was_solid: _nav_grid.set_point_solid(start, false)
-	var shut := keep_off != start and _nav_grid.region.has_point(keep_off) and not _nav_grid.is_point_solid(keep_off)
-	if shut: _nav_grid.set_point_solid(keep_off)
-	var path := _nav_grid.get_id_path(start, goal)
-	if shut: _nav_grid.set_point_solid(keep_off, false)
-	if was_solid: _nav_grid.set_point_solid(start)
+	var was_solid := grid.is_point_solid(start)
+	if was_solid: grid.set_point_solid(start, false)
+	var shut := keep_off != start and grid.region.has_point(keep_off) and not grid.is_point_solid(keep_off)
+	if shut: grid.set_point_solid(keep_off)
+	var path := grid.get_id_path(start, goal)
+	if shut: grid.set_point_solid(keep_off, false)
+	if was_solid: grid.set_point_solid(start)
 	return path
+
+func _new_grid(rows: int) -> AStarGrid2D:
+	var grid := AStarGrid2D.new()
+	grid.region = Rect2i(0, 0, sim.S.w, rows)
+	grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_NEVER
+	grid.update()
+	for y in rows:
+		for x in grid.region.size.x:
+			if nav_blocked(x, y): grid.set_point_solid(Vector2i(x, y))
+	return grid
 
 func item_at_tile(x: int, y: int):
 	var tn = sim.S.rooms.size() * 100000 + sim.S.items.size()
@@ -1078,6 +1087,8 @@ func _separate(gdt: float) -> void:
 				for j in bucket:
 					if j <= i or (fixed[i] and fixed[j]): continue
 					_separation_pair(a, arr[j], fixed[i], fixed[j], push)
+	for ride in ambulance_view.rides.values():
+		if ride.held: _clear_way(ride, arr, fixed, push)
 	for p in arr:
 		var base: Vector3 = p.position
 		var max_shift := SEP_SPEED * gdt
@@ -1110,6 +1121,27 @@ func _separate(gdt: float) -> void:
 		p.sep_off = final_pos - base
 	if _dbg_ov: _overlap_stat(arr)
 
+# a stretcher on the move: those beside it and just ahead of it step aside, across its way
+const BED_FRONT := 1.35      # m from the middle of the stretcher (AmbulanceView._stretcher)
+const BED_BACK := -1.4       # and past the man who pushes it
+const BED_CLEAR := .62       # half its width and half a person
+const BED_LOOK := 1.6        # m ahead of its front
+func _clear_way(ride: Dictionary, arr: Array, fixed: Array[bool], push: Dictionary) -> void:
+	var ahead := Vector3(sin(ride.yaw), 0, cos(ride.yaw))
+	var side := Vector3(ahead.z, 0, -ahead.x)
+	for i in arr.size():
+		if fixed[i]: continue
+		var from: Vector3 = arr[i].position - ride.pos
+		var along := from.dot(ahead)
+		var off := from.dot(side)
+		if along < BED_BACK or along > BED_FRONT + BED_LOOK or absf(off) >= BED_CLEAR: continue
+		if along > BED_FRONT and not arr[i]._nav_segment_clear(self, arr[i].position, ride.pos, CharPuppet._tile_at(ride.pos)): continue   # behind a wall
+		var near := clampf((BED_FRONT + BED_LOOK - along) / (BED_LOOK * .5), 0.0, 1.0)
+		# once he has begun to step to one side he keeps to it: he stands on the very line it comes along
+		var begun: float = arr[i].sep_off.dot(side)
+		var way := signf(begun) if absf(begun) > .02 else (signf(off) if absf(off) > .02 else (1.0 if arr[i].eid % 2 == 0 else -1.0))
+		push[arr[i]] = push.get(arr[i], Vector3.ZERO) + side * (way * BED_CLEAR - off) * near
+
 func _separation_pair(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Dictionary) -> void:
 	if sim != null and sim.S.get("tryst_scene") is Dictionary:
 		var tr_s: Dictionary = sim.S.tryst_scene
@@ -1124,7 +1156,7 @@ func _separation_pair(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Di
 	var normal := delta / d if d > 0.001 else Vector3.RIGHT.rotated(Vector3.UP, float(a.eid * 7 + b.eid))
 	# Walkers approaching head-on move aside before they overlap.
 	var relative: Vector3 = a.vel - b.vel
-	if relative.dot(normal) > 0.15:
+	if relative.dot(normal) > 0.15 and not (a.pushing or b.pushing):   # _clear_way sees to those in front of a stretcher
 		var lateral := Vector3(-relative.z, 0, relative.x).normalized()
 		var miss := absf(delta.dot(lateral))
 		var force := clampf((LOOK_SEP - d) / (LOOK_SEP - 1.0), 0.0, 1.0) * .5 * (1.0 - clampf(miss / MIN_SEP, 0.0, 1.0))
