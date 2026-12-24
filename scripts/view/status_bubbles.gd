@@ -27,7 +27,7 @@ static func zoom_visibility(zoom: float, urgent: bool) -> Dictionary:
 	return _VIS_OFF
 
 
-# Marks over patients keep about the same size on the screen: a third larger close up than from the working height.
+# Marks over heads keep about the same size on the screen: a third larger close up than from the working height.
 # `short_side` is how many metres the shorter side of the screen shows (WorldView sets it every frame), so a wide
 # window and an upright phone get the same marks. The answer is in metres, in steps: each new size rebuilds a quad.
 static var short_side := 22.0
@@ -202,6 +202,7 @@ static func _build_icon(key: String) -> ImageTexture:
 						img.set_pixel(xx, yy, b)
 			_fill_line(img, 36, 34, 44, 42, 3.2, b)
 
+	img.generate_mipmaps()   # it is drawn at a third of its size
 	return ImageTexture.create_from_image(img)
 
 

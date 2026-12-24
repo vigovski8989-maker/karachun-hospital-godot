@@ -1310,20 +1310,19 @@ func _collect_queue_alerts() -> void:
 			"label": reasons, "severity": severity, "priority": waiting + (30 if severity == "critical" else (12 if severity == "delay" else 0))})
 	_queue_alerts.sort_custom(func(a, b): return a.priority > b.priority if a.priority != b.priority else a.id < b.id)
 
-# The marker of a queue stands over the door, where the queue is: it goes up until it hides the fewest marks of the people.
+# The marker of a queue stands over the door, where the queue is: it goes up until it hides none of the people's marks.
 func _marker_lift(rect: Rect2, marks: Array[Vector2], radius: float) -> float:
-	var best := 0.0
-	var fewest := INF
-	for step in 13:
-		var tried := rect.grow(radius * .8)
-		tried.position.y -= step * 9.0
-		var hidden := 0
-		for at in marks: hidden += int(tried.has_point(at))
-		if hidden < fewest:
-			fewest = hidden
-			best = step * 9.0
-		if hidden == 0: break
-	return best
+	var most := (WorldView.MARK_LIFT_MAX + 2.0) * radius * 2.0     # as high as their column may be
+	var tried := rect.grow(radius * .9)
+	var lift := 0.0
+	while lift < most:
+		var top := INF
+		for at in marks:
+			if tried.has_point(at): top = minf(top, at.y)
+		if top == INF: break
+		lift += tried.end.y - top + .5
+		tried.position.y = rect.position.y - radius * .9 - lift
+	return minf(lift, most)
 
 # the part of the screen where the map is not covered by the panels
 func _free_rect() -> Rect2:
@@ -1361,7 +1360,13 @@ func _tick_queue_markers(dt: float) -> void:
 	var mark_r: float = StatusBubbles.mark_width() / maxf(1.0, StatusBubbles.short_side) * minf(size.x, size.y) * .5
 	if not _queue_alerts.is_empty():
 		for p: CharPuppet in game.view.puppets.values():
-			if p.visible and p.mark_on: marks.append(inverse * game.cam.unproject_position(p.mark_at))
+			if not p.visible or not p.mark_on: continue
+			marks.append(inverse * game.cam.unproject_position(p.mark_at))
+			if p.mark_pip: marks.append(inverse * game.cam.unproject_position(p.th_bubble.global_position))
+		for plate: Node3D in game.view.plates.values():     # nor the names of rooms
+			if not is_instance_valid(plate) or not plate.visible: continue
+			var side: Vector3 = game.cam.global_basis.x * plate.scale.x * (plate.get_meta("size") as Vector2).x * .36
+			for k in [-1, 0, 1]: marks.append(inverse * game.cam.unproject_position(plate.position + side * k))
 	for alert in _queue_alerts:
 		var room = sim.room_by_id(alert.id)
 		if room == null: continue

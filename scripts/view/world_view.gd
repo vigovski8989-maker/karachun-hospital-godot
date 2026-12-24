@@ -37,7 +37,7 @@ var _lit_pushed := {}
 var _lit_spin := {}
 var _fx = []
 var cam: Camera3D
-var labels = {}
+var plates = {}     # room id -> its name
 var machine_fx = {}
 var wb: WorldBuild
 const RoomStage = preload("res://scripts/view/room_stage_fx.gd")
@@ -477,7 +477,7 @@ func rebuild(structure_changed: bool) -> void:
 		if c != fixtures_root:
 			c.hide()
 			c.queue_free()
-	doors.clear(); labels.clear(); machine_fx.clear()
+	doors.clear(); plates.clear(); machine_fx.clear()
 	dirty_fx.clear(); _fx.clear(); ghost_nodes.clear(); projectiles.clear()
 	tryst_node = null
 	var S: Dictionary = sim.S
@@ -511,40 +511,8 @@ func rebuild(structure_changed: bool) -> void:
 		if r.type == "lab": _lab_stool(r)
 		var room_data: Dictionary = sim.drm(r.type)
 		var tier := int(r.get("tier", 0))
-		var sign_title: String = room_data.name + ("  ★★" if tier == 1 else (" · ЛЮКС ★★★" if tier >= 2 else ""))
-		var wall_height := WorldBuild.room_wall_height(r.type)
-		if WorldBuild.InteriorArt.styled(r.type):
-			# Fix the sign to the real wall, offset around a rear doorway if needed.
-			var rear_door := int(r.side) == 2
-			var sign_x: float = r.x + .98 if rear_door else r.x + r.w * .5
-			var sign_at := Vector3(sign_x, wall_height - .12, r.y + WorldBuild.TH + .038)
-			var sign_yaw := 0.0
-			if rear_door and r.w < 4:
-				sign_at = Vector3(r.x + WorldBuild.TH + .038, wall_height - .12, r.y + r.h * .5)
-				sign_yaw = PI / 2.0
-			var sign_accent: Color = Color("#cfa44c") if tier >= 2 else (Color("#468985") if tier == 1 else wb.zone_color(r.type))
-			var sign_w: float = (1.92 if rear_door else 2.28) if tier >= 2 else (1.68 if rear_door else 1.95)
-			WorldBuild.InteriorArt.room_sign(dyn_root, sign_title, sign_at, sign_accent, sign_w, .24, sign_yaw)
-			continue
-		var lab2 = Label3D.new()
-		lab2.text = sign_title
-		lab2.font_size = 40; lab2.pixel_size = 0.006; lab2.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		lab2.outline_size = 8; lab2.outline_modulate = Color("#edf6fa")
-		# 0.9.6: a plaque on a short post standing on the wall top (readable, attached to the wall)
-		var post = MeshInstance3D.new(); var pm = BoxMesh.new(); pm.size = Vector3(.07, .16, .07)
-		post.mesh = pm; post.position = Vector3(r.x + r.w / 2.0, wall_height + .08, r.y + WorldBuild.TH / 2.0)
-		var pmat = StandardMaterial3D.new(); pmat.albedo_color = Color(0.08, 0.18, 0.24); post.material_override = pmat
-		post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		dyn_root.add_child(post)
-		lab2.set_meta("maxw", maxf(1.2, r.w - 0.3)); lab2.set_meta("hb", wall_height + .14)
-		lab2.font = UIKit.font_800
-		lab2.modulate = Color("#102d36").lerp(WorldBuild.room_accent(room_data.get("color", "#70a8a0")), 0.12)
-		lab2.width = 400; lab2.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		# middle of the back wall, just above the wall top: never on top of people (0.9.5)
-		lab2.position = Vector3(r.x + r.w / 2.0, wall_height + 0.4, r.y + WorldBuild.TH / 2.0)
-		dyn_root.add_child(lab2)
-		labels[r.id] = lab2
-	_lab_zoom = -1.0
+		plates[r.id] = WorldBuild.InteriorArt.room_plate(dyn_root, r.type, room_data.name, wb.zone_color(r.type), tier)
+	_plates_for = Vector3.INF
 	WorldBuild.InteriorArt.entry_sign(dyn_root, Vector3(S.ent.x + 4.8, -.11, H + 0.82), Wave3Systems.hospital_name(sim))
 
 func _lab_stool(r) -> void:
@@ -942,6 +910,7 @@ func _make_puppet_into(e: Dictionary, staff: bool, target_parent: Node) -> CharP
 		var bl = Sprite3D.new()
 		bl.texture = StatusBubbles.badge(dis_icon)
 		bl.pixel_size = StatusBubbles.mark_width() / float(bl.texture.get_width())
+		bl.render_priority = 4    # over the names of rooms
 		bl.no_depth_test = true   # a sign for the player, not a thing in the room: door frames and walls do not cut it
 		bl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		bl.shaded = false; bl.double_sided = true; bl.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
@@ -1045,7 +1014,7 @@ func _sync_chars(gdt: float) -> void:
 			half_view = Vector2(1.0, 1.0 / aspect) * (zoom * .5 * perspective_pad)
 		else:
 			half_view = Vector2(aspect, 1.0) * (zoom * .5 * perspective_pad)
-	_scale_labels(zoom)
+	_place_plates(zoom)
 	_update_pose_cadence(zoom, vs)
 	for e in sim.S.pats:
 		_sync_one(e, false, gdt, seen, focus, zoom, camera_space, half_view)
@@ -1069,12 +1038,14 @@ func _spread_marks() -> void:
 	var up: Vector3 = cam.global_basis.y
 	var marked: Array[CharPuppet] = []
 	for p: CharPuppet in puppets.values():
-		if p.visible and p.mark_on: marked.append(p)
+		if not p.visible or not p.mark_on: continue
+		p.mark_at = p.mark_sprite().global_position     # _separate() has moved the body since badge_tick()
+		marked.append(p)
 	_marks_wait -= 1
 	if _marks_wait <= 0:
 		_marks_wait = 6
 		var right: Vector3 = cam.global_basis.x
-		var w := StatusBubbles.mark_width() * .94
+		var w := StatusBubbles.mark_width()
 		var queue := []
 		for p in marked:
 			var own := p.mark_at - Vector3(0, maxf(0.0, p.mark_lift) / .7, 0)
@@ -1083,24 +1054,35 @@ func _spread_marks() -> void:
 			if p.mark_lift < 0.0 or absf(spot.y - p.mark_row) > w * .25: p.mark_row = spot.y
 			queue.append([p.mark_row, p.eid, spot, p])
 		queue.sort_custom(func(a, b): return a[0] < b[0] if a[0] != b[0] else a[1] < b[1])
-		var placed: Array[Vector2] = []
+		var placed: Array[Vector3] = []     # discs already there: the middle and the radius
 		for row in queue:
 			var own: Vector2 = row[2]
 			var p: CharPuppet = row[3]
-			var spot := own
-			var top := own.y + w * MARK_LIFT_MAX
-			for other in placed:   # these are kept from the lowest up, so one pass is enough
-				var dx := absf(other.x - spot.x)
-				if dx < w and absf(other.y - spot.y) < sqrt(w * w - dx * dx): spot.y = minf(top, other.y + sqrt(w * w - dx * dx))
+			var discs: Array[Vector3] = [Vector3(0, 0, w * .47 * p.mark_size)]
+			if p.mark_pip: discs.append(Vector3(CharPuppet.MARK_PIP_AT.x, CharPuppet.MARK_PIP_AT.y, CharPuppet.MARK_PIP * .47) * w)
+			var lift := minf(_clear_lift(own, 0.0, discs, placed), w * MARK_LIFT_MAX)
 			# a mark keeps the place it has while nobody took it and the free one is not much lower
-			var kept := own + Vector2(0, p.mark_lift_to)
-			if p.mark_lift >= 0.0 and absf(kept.y - spot.y) < w * .6 and not placed.any(func(other: Vector2) -> bool: return other.distance_to(kept) < w * .92): spot = kept
-			placed.append(spot)
-			placed.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.y < b.y)
-			p.mark_lift_to = spot.y - own.y
-			if p.mark_lift < 0.0: p.mark_lift = p.mark_lift_to
+			if p.mark_lift >= 0.0 and absf(p.mark_lift_to - lift) < w * .6 and _clear_lift(own, p.mark_lift_to, discs, placed) < p.mark_lift_to + w * .04: lift = p.mark_lift_to
+			for d in discs: placed.append(Vector3(own.x + d.x, own.y + lift + d.y, d.z))
+			p.mark_lift_to = lift
+			if p.mark_lift < 0.0: p.mark_lift = lift
 	for p in marked:
 		if p.mark_lift >= 0.0: p.mark_lift = lerpf(p.mark_lift, p.mark_lift_to, ease)
+
+# How far these discs have to go up, from `lift` on, to touch none of those already placed.
+func _clear_lift(own: Vector2, lift: float, discs: Array[Vector3], placed: Array[Vector3]) -> float:
+	for turn in 12:
+		var was := lift
+		for d in discs:
+			var x := own.x + d.x
+			for o in placed:
+				var r := o.z + d.z
+				var dx := absf(o.x - x)
+				if dx >= r: continue
+				var half := sqrt(r * r - dx * dx)
+				if absf(o.y - own.y - lift - d.y) < half - .001: lift = o.y + half - own.y - d.y
+		if lift == was: break
+	return lift
 
 # Visual-only personal space: anticipate encounters and ease nearby bodies apart without changing sim positions.
 const MIN_SEP := 0.7
@@ -1272,21 +1254,26 @@ func _update_pose_cadence(zoom: float, view_px: Vector2) -> void:
 		px_per_m = (view_px.x if cam.keep_aspect == Camera3D.KEEP_WIDTH else view_px.y) / maxf(zoom, 0.01)
 	# drift per frame = 1.5 / fps m = 1.5 * px_per_m / fps px; allow (step - 1) frames of it within 0.5 px
 	_pose_size_step = 1 + int(fps / (3.0 * px_per_m)) if px_per_m > 0.0 else 1
-var _lab_zoom = -1.0
-func _scale_labels(zoom: float) -> void:
-	# room names keep a readable, constant on-screen size (portrait: zoom = visible width in metres)
-	if absf(zoom - _lab_zoom) < 0.05: return
-	_lab_zoom = zoom
-	var ps = clampf(zoom * 0.0007, 0.002, 0.02)
-	var ps_wall = minf(ps * 0.82, 0.013)
-	for k in labels:
-		var l = labels[k]
-		if is_instance_valid(l):
-			l.pixel_size = ps_wall if l.has_meta("maxw") else ps
-			if l.has_meta("maxw"):
-				var tw = maxf(1.0, l.get_aabb().size.x)
-				if tw > l.get_meta("maxw"): l.pixel_size = ps_wall * l.get_meta("maxw") / tw
-				l.position.y = float(l.get_meta("hb")) + maxf(0.12, l.get_aabb().size.y / 2.0)
+# Names of rooms keep about the same size on the screen and stand over the corner farthest from the camera, in the middle
+# of the room as it is seen. From high above they are no wider than the room.
+var _plates_for := Vector3.INF     # the height and the side they were placed for
+func _place_plates(zoom: float) -> void:
+	if cam == null: return
+	var away := -cam.global_basis.z
+	var key := Vector3(snappedf(zoom, .1), signf(away.x), signf(away.z))
+	if key == _plates_for: return
+	_plates_for = key
+	var short := StatusBubbles.short_side
+	var letter := clampf(18.5 - .25 * short, 10.0, 16.0) / 540.0 * short
+	if ambulance_view: ambulance_view.plate.scale = Vector3.ONE * letter
+	for r in sim.S.rooms:
+		var plate: Node3D = plates.get(r.id)
+		if not is_instance_valid(plate): continue
+		var size: Vector2 = plate.get_meta("size")
+		var k := minf(letter, (float(r.w) + float(r.h)) * .7 / size.x)
+		plate.visible = k / short * 540.0 > 6.0
+		plate.scale = Vector3.ONE * k
+		plate.position = Vector3(r.x + (r.w if away.x > 0.0 else 0), WorldBuild.room_wall_height(r.type) + size.y * k * .45, r.y + (r.h if away.z > 0.0 else 0))
 
 func _sync_one(e: Dictionary, staff: bool, gdt: float, seen: Dictionary, focus: Vector3, zoom: float, camera_space: Transform3D, half_view: Vector2) -> void:
 	var id: int = e.id

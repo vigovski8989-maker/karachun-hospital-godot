@@ -2,6 +2,7 @@ extends Node3D
 
 const Expansion = preload("res://scripts/sim/hospital_expansion.gd")
 
+var plate: Node3D
 var van := Node3D.new()
 var beacons: Array[MeshInstance3D] = []
 var painted_bay := Node3D.new()
@@ -26,15 +27,9 @@ func _ready() -> void:
 	var marker := Geo.mat(Color("#83ded3"), .85)
 	for x in [-.66, .66]:
 		Geo.box(painted_bay, Vector3(.065, .028, 1.8), marker, Vector3(x, -.01, -1.7), 0)
-	var sign := Label3D.new()
-	sign.text = "ВХОД ДЛЯ СКОРОЙ"
-	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sign.font_size = 32
-	sign.outline_size = 8
-	sign.pixel_size = .0095
-	sign.modulate = Color("#c9fff9")
-	sign.position = Vector3(0, .75, -1.8)
-	painted_bay.add_child(sign)
+	plate = WorldBuild.InteriorArt.room_plate(painted_bay, "", "Вход для скорой", Color("#b84b3e"), 0)
+	plate.scale = Vector3.ONE * .4     # WorldView._place_plates() keeps it the size of the others
+	plate.position = Vector3(0, 1.5, -1.8)
 	for x in [-2.15, 2.15]:
 		Geo.box(painted_bay, Vector3(.07, .014, 2.4), paint, Vector3(x, -.12, 0), 0)
 	Geo.box(painted_bay, Vector3(4.3, .014, .07), paint, Vector3(0, -.12, 1.18), 0)

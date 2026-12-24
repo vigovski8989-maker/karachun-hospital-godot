@@ -22,6 +22,7 @@ func _run() -> void:
 		for lv in [0, 1, 6]: _empty_level(lv, view)
 		_first_days(view)
 		await _marks(view)
+		await _names(view)
 	_made_beforehand()
 	await _pile()
 	await _queue_label()
@@ -162,15 +163,21 @@ func _marks(view: String) -> void:
 	_check(cold.th_bubble.visible and cold.badge.visible and cold.th_bubble.global_position.distance_to(cold.badge.global_position) > .3,
 		"%s: something minor stays at the side of the disease" % view)
 
+# How near two marks are, in widths; from .7 on no picture is covered. A small one on a rim may come nearer: it is smaller.
 func _nearest_marks() -> float:
 	var right: Vector3 = game.cam.global_basis.x
 	var up: Vector3 = game.cam.global_basis.y
-	var at := []
+	var at := []     # the middle on the screen plane, the size, whose
 	for p: CharPuppet in game.view.puppets.values():
-		if p.mark_on: at.append(Vector2(p.mark_at.dot(right), p.mark_at.dot(up)))
+		if not p.mark_on: continue
+		var mark := p.mark_sprite().global_position
+		at.append([Vector2(mark.dot(right), mark.dot(up)), p.mark_size, p])
+		var pip := p.th_bubble.global_position if p.mark_pip else Vector3.ZERO
+		if p.mark_pip: at.append([Vector2(pip.dot(right), pip.dot(up)), CharPuppet.MARK_PIP, p])
 	var least := INF
 	for i in at.size():
-		for j in range(i + 1, at.size()): least = minf(least, at[i].distance_to(at[j]))
+		for j in range(i + 1, at.size()):
+			if at[i][2] != at[j][2]: least = minf(least, at[i][0].distance_to(at[j][0]) / (at[i][1] + at[j][1]) * 2.0)
 	return least / StatusBubbles.mark_width()
 
 # Every mark can be read, and they stop moving: five people on one tile with a tight row next to them, and a queue of
@@ -184,15 +191,23 @@ func _pile() -> void:
 	await _crowd(places, "a crowd")
 	places = []
 	for x in [17, 17, 17, 17, 18, 18, 19, 19, 20, 20, 21, 21, 16]: places.append(Vector2(x, 15))
-	await _crowd(places, "a long queue")
+	await _crowd(places, "a long queue", true)
 
-func _crowd(places: Array, who: String) -> void:
-	_patients(places)
+func _crowd(places: Array, who: String, queue := false) -> void:
+	var pats := _patients(places)
+	if queue:     # some are cold as well, a nurse goes along it, and there is a room it waits for
+		for i in range(0, pats.size(), 3): pats[i]._cold_now = true
+		var nurse: Dictionary = sim.S.staff[0] if not sim.S.staff.is_empty() else _somebody()
+		nurse.x = 18.0
+		nurse.y = 15.0
+		nurse.fat = 85.0
+		_check(sim.buildRoom({"type": "gp", "x": 15, "y": 9, "w": 6, "h": 5, "side": 0}) == null, "the office of the queue is built")
 	game.cam.focus = Vector3(18, 0, 15)
 	for zoom in [10.0, 16.0, 22.0]:
 		game.cam.zoom = zoom
 		game.cam.apply()
 		await _settle(150)
+		if queue: _label_over(zoom)
 		# the picture takes two thirds of the disc: from .7 on no picture is covered, even when somebody hops
 		_check(_nearest_marks() > .7, "zoom %d: marks of %s do not cover one another (%.2f of a width apart)" % [zoom, who, _nearest_marks()])
 		var before := {}
@@ -202,6 +217,65 @@ func _crowd(places: Array, who: String) -> void:
 			game.view.sync(1.0 / 60.0)
 			for p in before: moved = maxf(moved, absf(p.mark_lift - before[p]))
 		_check(moved < StatusBubbles.mark_width() * .35, "zoom %d: marks of %s keep their places while it stands (%.2f m)" % [zoom, who, moved])
+
+# Names of rooms: large enough to read, over the corner that is farthest from the camera, whichever way it looks.
+func _names(view: String) -> void:
+	game.start_level(6, false)
+	sim = game.sim
+	sim.S.money = 1000000
+	for plan in [{"type": "gp", "x": 15, "y": 9, "w": 6, "h": 5, "side": 0}, {"type": "lab", "x": 15, "y": 16, "w": 5, "h": 5, "side": 0}]:
+		while sim.validRoom(plan) != null and plan.x < 40: plan.x += 1
+		_check(sim.buildRoom(plan) == null, "%s is built" % plan.type)
+	game.cam.focus = Vector3(18, 0, 15)
+	for turn in 4:
+		for zoom in [8.0, 16.0, 22.0, 32.0]:
+			game.cam.zoom = zoom
+			game.cam.apply()
+			await _settle(12)
+			var seen := 0
+			for r in sim.S.rooms:
+				var plate: Node3D = game.view.plates.get(r.id)
+				if plate == null: continue
+				seen += 1
+				var letter: float = plate.scale.x / StatusBubbles.short_side * 540.0
+				_check(plate.visible and letter >= 9.0 and letter <= 17.0, "%s, zoom %d: the name of %s can be read (letters %.1f px)" % [view, zoom, r.type, letter])
+			_check(seen == 2, "%s: both rooms have names (%d)" % [view, seen])
+		_far_corners(view, turn)
+		game.rotate_cam()     # and with the same height of the camera, for a new height places them anew anyway
+		await _settle(60)
+		_far_corners(view, turn + 1)
+
+func _far_corners(view: String, turn: int) -> void:
+	for r in sim.S.rooms:
+		var plate: Node3D = game.view.plates.get(r.id)
+		if plate == null: continue
+		var far := -INF
+		for k: Vector2 in [Vector2.ZERO, Vector2.RIGHT, Vector2.DOWN, Vector2.ONE]:
+			far = maxf(far, -game.cam.global_basis.z.dot(Vector3(r.x + r.w * k.x, plate.position.y, r.y + r.h * k.y)))
+		_check(absf(-game.cam.global_basis.z.dot(plate.position) - far) < .01, "%s, turn %d: the name of %s stands over the far corner" % [view, turn, r.type])
+
+func _somebody() -> Dictionary:
+	sim.S.money = 1000000
+	sim.hire("nurse", 0)
+	return sim.S.staff[0]
+
+# the real label of that room, with these people at the door
+func _label_over(zoom: float) -> void:
+	var hud = game.hud
+	hud.msg_box.visible = false
+	hud._queue_alerts.assign([{"id": sim.roomAt(16, 10).id, "waiting": 13, "blocked": false, "label": "", "severity": "delay", "priority": 13}])
+	hud._queue_refresh = 1e9
+	hud._queue_lift.clear()
+	hud._tick_queue_markers(.016)
+	var label: Button = hud._queue_buttons[0]
+	_check(label.visible, "zoom %d: the long queue has its label" % zoom)
+	var width: float = StatusBubbles.mark_width() / StatusBubbles.short_side * root.size.x
+	var hidden := 0
+	for p: CharPuppet in game.view.puppets.values():
+		if not p.mark_on: continue
+		hidden += int(label.get_global_rect().grow(width * .3).has_point(game.cam.unproject_position(p.mark_at)))
+		if p.mark_pip: hidden += int(label.get_global_rect().grow(width * .15).has_point(game.cam.unproject_position(p.th_bubble.global_position)))
+	_check(hidden == 0, "zoom %d: the label of the long queue hides no mark (%d)" % [zoom, hidden])
 
 func _queue_label() -> void:
 	var hud = game.hud

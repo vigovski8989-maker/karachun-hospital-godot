@@ -341,6 +341,47 @@ static func room_sign(parent: Node3D, title: String, at: Vector3, accent: Color,
 	l.rotation.y = yaw
 	parent.add_child(l)
 
+# The name of a room on a plate that faces the camera. A sign on the wall was 8 pixels high from the working height and
+# lay at a slant. The letters are one metre high here: WorldView._place_plates() scales the node to a size on the screen.
+const PLATE := preload("res://shaders/room_plate.gdshader")
+const SHORT_NAMES := {"gp": "Терапевт", "paygp": "Платный приём", "chief": "Главврач", "diag": "Сканер", "staffroom": "Отдых",
+	"surgery": "Операционная", "research": "Исследования", "epidemiology": "Эпидемиология", "sync": "Синхронизация",
+	"acoustics": "Акустика", "colors": "Возврат цвета", "intake": "Приёмное", "partner_transfer": "Перевод"}
+static var _plate_quad: QuadMesh
+static func room_plate(parent: Node3D, room_type: String, title: String, accent: Color, tier: int) -> Node3D:
+	if UIKit.font_800 == null: UIKit.theme()
+	if _plate_quad == null: _plate_quad = QuadMesh.new()
+	var plate := Node3D.new()
+	var l := Label3D.new()
+	l.text = str(SHORT_NAMES.get(room_type, title))
+	l.font = UIKit.font_800
+	l.font_size = 40
+	l.pixel_size = 1.0 / 40.0
+	l.outline_size = 0
+	l.modulate = Color("#fdeed3")
+	l.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	l.render_priority = 2
+	var width := l.font.get_string_size(l.text, HORIZONTAL_ALIGNMENT_LEFT, -1, l.font_size).x / l.font_size
+	var size := Vector2(width + 1.35, 1.55)
+	l.offset = Vector2(.2, .02) * l.font_size
+	var m := ShaderMaterial.new()
+	m.shader = PLATE
+	m.render_priority = 1
+	m.set_shader_parameter("size", size)
+	m.set_shader_parameter("fill", Color("#4a3a2d"))
+	m.set_shader_parameter("rim", Color("#d9a942") if tier >= 2 else (Color("#c9d3d4") if tier == 1 else Color("#2c2119")))
+	m.set_shader_parameter("band", accent)
+	var back := MeshInstance3D.new()
+	back.mesh = _plate_quad
+	back.material_override = m
+	back.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	back.custom_aabb = AABB(Vector3(-size.x, -size.x, -size.x) * .5, Vector3.ONE * size.x)
+	plate.add_child(back)
+	plate.add_child(l)
+	plate.set_meta("size", size)
+	parent.add_child(plate)
+	return plate
+
 static func entry_sign(parent: Node3D, at: Vector3, title := "Больница «Карачун»") -> void:
 	var base := Node3D.new()
 	base.position = at
