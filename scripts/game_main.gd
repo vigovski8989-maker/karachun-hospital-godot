@@ -640,6 +640,7 @@ func _update_lighting() -> void:
 		sun.light_energy = 0.34 + 0.14 * absf(sin(Time.get_ticks_msec() / 110.0))
 		sun.light_color = Color("#d8e4ff")
 		env.environment.ambient_light_energy = 0.28
+		surroundings.adjustment_saturation = 1.15     # else it stays as the hour of the failure left it
 		return
 	if not day_night_on or not dbg_sh.is_empty() or shot_path != "":
 		sun.light_energy = DAY_SUN

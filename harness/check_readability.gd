@@ -4,6 +4,7 @@ extends SceneTree
 
 var failures := 0
 var game
+var labels_seen := 0
 var sim
 
 func _initialize() -> void:
@@ -220,6 +221,7 @@ func _crowd(places: Array, who: String, queue := false) -> void:
 
 # Names of rooms: large enough to read, over the corner that is farthest from the camera, whichever way it looks.
 func _names(view: String) -> void:
+	labels_seen = 0
 	game.start_level(6, false)
 	sim = game.sim
 	sim.S.money = 1000000
@@ -240,10 +242,31 @@ func _names(view: String) -> void:
 				var letter: float = plate.scale.x / StatusBubbles.short_side * 540.0
 				_check(plate.visible and letter >= 9.0 and letter <= 17.0, "%s, zoom %d: the name of %s can be read (letters %.1f px)" % [view, zoom, r.type, letter])
 			_check(seen == 2, "%s: both rooms have names (%d)" % [view, seen])
+			_labels_off_names("%s, turn %d, zoom %d" % [view, turn, zoom])
 		_far_corners(view, turn)
 		game.rotate_cam()     # and with the same height of the camera, for a new height places them anew anyway
 		await _settle(60)
 		_far_corners(view, turn + 1)
+	_check(labels_seen >= 8, "%s: labels of queues stand by the names (%d)" % [view, labels_seen])
+
+# "Ждут N" at the door of either room hides no name; in some of the turns the door is right under one.
+func _labels_off_names(at: String) -> void:
+	var hud = game.hud
+	hud.msg_box.visible = false
+	hud._queue_refresh = 1e9
+	var metre := minf(root.size.x, root.size.y) / StatusBubbles.short_side
+	for r in sim.S.rooms:
+		if not game.view.plates.has(r.id): continue
+		hud._queue_alerts.assign([{"id": r.id, "waiting": 5, "blocked": false, "label": "", "severity": "delay", "priority": 5}])
+		hud._queue_lift.clear()
+		hud._tick_queue_markers(.016)
+		var label: Button = hud._queue_buttons[0]
+		if not label.visible: continue     # the door is off the screen or under a panel
+		labels_seen += 1
+		for plate: Node3D in game.view.plates.values():
+			var size: Vector2 = (plate.get_meta("size") as Vector2) * plate.scale.x * metre
+			var name_rect := Rect2(game.cam.unproject_position(plate.position) - size * .5, size)
+			_check(not label.get_global_rect().intersects(name_rect), "%s: the label at the door of %s hides no name" % [at, r.type])
 
 func _far_corners(view: String, turn: int) -> void:
 	for r in sim.S.rooms:
