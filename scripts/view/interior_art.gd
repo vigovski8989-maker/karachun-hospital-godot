@@ -97,19 +97,23 @@ static func clinical_color(room_type: String, part: String) -> Color:
 static func circulation_color() -> Color:
 	return Color("#528c7c")
 
+# The floors tell a room from the hall: the hall is calm and cool, warm floors are a little warmer than their own colour.
+static func _warm(c: Color) -> Color:
+	return Color(minf(1.0, c.r * 1.07), c.g * 1.01, c.b * .93) if c.r > c.b else c
+
 static func floor_finish(room_type: String) -> Material:
 	match room_type:
-		"reception": return _finish("reception_floor", 1, Color("#d4bf9d"), STONE)
-		"staffroom": return _finish("lounge_floor", 0, Color("#a46f43"), TIMBER)
-		"corridor": return _finish("corridor_floor", 5, Color("#9bb8ac"), TERRAZZO)
+		"reception": return _finish("reception_floor", 1, _warm(Color("#d4bf9d")), STONE)
+		"staffroom": return _finish("lounge_floor", 0, _warm(Color("#a46f43")), TIMBER)
+		"corridor": return _finish("corridor_floor", 5, Color("#95a8aa"), TERRAZZO)
 		"terr": return _finish("entry_terr", 1, Color("#ccb594"), STONE)
 		"entry_walk": return _finish("entry_walk", 1, Color("#c4ae8c"), STONE)
 	if clinical(room_type):
 		if room_type in WOOD_FLOOR_ROOMS:
-			return _finish(room_type + "_floor", 0, clinical_color(room_type, "floor"), TIMBER)
+			return _finish(room_type + "_floor", 0, _warm(clinical_color(room_type, "floor")), TIMBER)
 		if room_type in STONE_FLOOR_ROOMS:
-			return _finish(room_type + "_floor", 1, clinical_color(room_type, "floor"), STONE)
-		return _finish(room_type + "_floor", 4, clinical_color(room_type, "floor"), VINYL)
+			return _finish(room_type + "_floor", 1, _warm(clinical_color(room_type, "floor")), STONE)
+		return _finish(room_type + "_floor", 4, _warm(clinical_color(room_type, "floor")), VINYL)
 	return null
 
 static func _finish(key: String, style: int, tint: Color, tex: Texture2D) -> Material:

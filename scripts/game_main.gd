@@ -338,16 +338,16 @@ func _env() -> void:
 	e.tonemap_exposure = 0.97
 	e.tonemap_white = 4.5
 	e.adjustment_enabled = true
-	e.adjustment_brightness = 1.01
-	e.adjustment_contrast = 1.09
-	e.adjustment_saturation = 1.15
+	e.adjustment_brightness = 1.02
+	e.adjustment_contrast = 1.14
+	e.adjustment_saturation = DAY_SATURATION
 	e.glow_enabled = false
 	env.environment = e
 	add_child(env)
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -36, 0)
-	sun.light_energy = 1.12
-	sun.light_color = Color("#fff0d4")
+	sun.light_energy = DAY_SUN
+	sun.light_color = DAY_COLOR
 	sun.light_specular = 0.34
 	sun.light_angular_distance = 0.85
 	sun.shadow_enabled = true
@@ -628,6 +628,11 @@ func _events() -> void:
 				save_game(true)
 				hud.show_challenge_result()
 
+const DAY_SUN := 1.22
+const DAY_COLOR := Color("#ffecc9")
+const DAY_SATURATION := 1.22
+const NIGHT_COLOR := Color("#c3cdec")
+const NIGHT_SATURATION := .92     # with the colours of the day the hall is bright blue at night
 func _update_lighting() -> void:
 	if sun == null or env == null or env.environment == null: return
 	var surroundings := env.environment
@@ -637,8 +642,9 @@ func _update_lighting() -> void:
 		env.environment.ambient_light_energy = 0.28
 		return
 	if not day_night_on or not dbg_sh.is_empty() or shot_path != "":
-		sun.light_energy = 1.12
-		sun.light_color = Color("#fff0d4")
+		sun.light_energy = DAY_SUN
+		sun.light_color = DAY_COLOR
+		surroundings.adjustment_saturation = DAY_SATURATION
 		surroundings.ambient_light_energy = 0.34
 		surroundings.background_color = ClinicBiomes.ground_color(sim) if (sim and not sim.S.is_empty()) else Color("#427435")
 		return
@@ -646,9 +652,10 @@ func _update_lighting() -> void:
 	var hour := Sim.Duty.hour(sim)
 	var dark := maxf(1.0 - smoothstep(5.0, 8.0, hour), smoothstep(19.0, 23.0, hour))
 	var twilight := sin(dark * PI)
-	var color := Color("#fff0d4").lerp(Color("#ffc088"), twilight * .67)
-	sun.light_energy = lerpf(1.12, .40, dark)
-	sun.light_color = color.lerp(Color("#a3bdff"), dark)
+	var color := DAY_COLOR.lerp(Color("#ffc088"), twilight * .67)
+	sun.light_energy = lerpf(DAY_SUN, .40, dark)
+	sun.light_color = color.lerp(NIGHT_COLOR, dark)
+	surroundings.adjustment_saturation = lerpf(DAY_SATURATION, NIGHT_SATURATION, dark)
 	surroundings.ambient_light_energy = lerpf(.34, .38, dark)
 	surroundings.background_color = ClinicBiomes.ground_color(sim).lerp(Color("#243556"), dark)
 
