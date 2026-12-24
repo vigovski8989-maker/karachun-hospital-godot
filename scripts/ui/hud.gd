@@ -81,6 +81,7 @@ const QUEUE_MARKERS := 4
 var _queue_buttons: Array[Button] = []
 var _queue_alerts: Array[Dictionary] = []
 var _queue_refresh := 0.0
+var _queue_lift := {}     # room id -> how far its marker is raised over the marks of the people waiting there, pixels
 
 func _ready() -> void:
 	theme = UIKit.theme()
@@ -1309,6 +1310,36 @@ func _collect_queue_alerts() -> void:
 			"label": reasons, "severity": severity, "priority": waiting + (30 if severity == "critical" else (12 if severity == "delay" else 0))})
 	_queue_alerts.sort_custom(func(a, b): return a.priority > b.priority if a.priority != b.priority else a.id < b.id)
 
+# The marker of a queue stands over the door, where the queue is: it goes up until it hides the fewest marks of the people.
+func _marker_lift(rect: Rect2, marks: Array[Vector2], radius: float) -> float:
+	var best := 0.0
+	var fewest := INF
+	for step in 13:
+		var tried := rect.grow(radius * .8)
+		tried.position.y -= step * 9.0
+		var hidden := 0
+		for at in marks: hidden += int(tried.has_point(at))
+		if hidden < fewest:
+			fewest = hidden
+			best = step * 9.0
+		if hidden == 0: break
+	return best
+
+# the part of the screen where the map is not covered by the panels
+func _free_rect() -> Rect2:
+	var wide_q := size.x >= 1020.0
+	var top_edge := (safe_top + 12.0) if wide_q else (goals_pc.position.y + goals_pc.size.y)
+	var bot_edge := minf(bottom_pc.position.y, top_pc.position.y if wide_q else bottom_pc.position.y)
+	return Rect2(10, top_edge + 8., size.x - 20., maxf(60.0, bot_edge - top_edge - 16.))
+
+# the same in the coordinates of the viewport; before the panels are laid out, about where they will leave it
+func map_area() -> Rect2:
+	var free := _free_rect()
+	var screen := get_viewport().get_visible_rect()
+	if free.size.y < screen.size.y * .4 or free.size.x < screen.size.x * .5:
+		return Rect2(0, screen.size.y * .18, screen.size.x, screen.size.y * .74)
+	return get_global_transform() * free
+
 func _tick_queue_markers(dt: float) -> void:
 	_queue_refresh -= dt
 	if _queue_refresh <= 0.0:
@@ -1324,11 +1355,13 @@ func _tick_queue_markers(dt: float) -> void:
 		for marker in _queue_buttons: marker.hide()
 		return
 	var occupied: Array[Rect2] = []
-	var wide_q := size.x >= 1020.0
-	var top_edge := (safe_top + 12.0) if wide_q else (goals_pc.position.y + goals_pc.size.y)
-	var bot_edge := minf(bottom_pc.position.y, top_pc.position.y if wide_q else bottom_pc.position.y)
-	var available := Rect2(10, top_edge + 8., size.x - 20., maxf(60.0, bot_edge - top_edge - 16.))
+	var available := _free_rect()
 	var inverse := get_global_transform().affine_inverse()
+	var marks: Array[Vector2] = []
+	var mark_r: float = StatusBubbles.mark_width() / maxf(1.0, StatusBubbles.short_side) * minf(size.x, size.y) * .5
+	if not _queue_alerts.is_empty():
+		for p: CharPuppet in game.view.puppets.values():
+			if p.visible and p.mark_on: marks.append(inverse * game.cam.unproject_position(p.mark_at))
 	for alert in _queue_alerts:
 		var room = sim.room_by_id(alert.id)
 		if room == null: continue
@@ -1343,7 +1376,10 @@ func _tick_queue_markers(dt: float) -> void:
 		marker.tooltip_text = sim.drm(room.type).name + " · Ждут %d · %s" % [int(alert.waiting), str(alert.label)]
 		var width := marker.get_theme_font("font").get_string_size(marker.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x + 32.0
 		var rect := Rect2(clampf(point.x - width * .5, available.position.x, available.end.x - width),
-			maxf(available.position.y, point.y - 44.), width, 44.)
+			point.y - 44., width, 44.)
+		var lift := _marker_lift(rect, marks, mark_r)
+		_queue_lift[alert.id] = lerpf(float(_queue_lift.get(alert.id, lift)), lift, 1.0 - exp(-6.0 * minf(dt, 1.0)))
+		rect.position.y = maxf(available.position.y, rect.position.y - float(_queue_lift[alert.id]))
 		if occupied.any(func(other): return other.grow(5.).intersects(rect)): continue
 		if msg_box.visible and _active_notice() and msg_box.get_rect().grow(4.0).intersects(rect): continue
 		if tut_box.visible and tut_box.get_rect().grow(4.0).intersects(rect): continue
@@ -2069,7 +2105,7 @@ func show_city_map() -> void:
 		var id: String = entry[0]
 		var marker := btn(str(entry[1]), func():
 			if id == "home":
-				game.center_cam()
+				game.home_cam()
 				close_panel()
 			else:
 				panel_scroll.ensure_control_visible(locations[id]), "on" if id == profile else "teal")
@@ -2323,7 +2359,7 @@ func _menu_settings() -> void:
 		btn("Громко", func(): game.set_music_vol(0.70); show_menu(), "on" if game.music_vol > 0.58 else ""),
 	]
 	row("Фоновая музыка", mus_btns, "Уютный босса-лаунж и тревожная тема при ЧП")
-	row("Камера", [btn("🔭 Над больницей", func(): game.toggle_high_cam(); close_panel(), "teal"), btn("🎯 В центр", func(): game.center_cam()), btn("🔄 Поворот 90°", func(): game.rotate_cam(1))])
+	row("Камера", [btn("🔭 Над больницей", func(): game.toggle_high_cam(); close_panel(), "teal"), btn("🎯 В центр", func(): game.home_cam()), btn("🔄 Поворот 90°", func(): game.rotate_cam(1))])
 	small("Управление ПК: WASD / Стрелки — перемещение · Колесо мыши / Z, X / PageUp, PageDown — подъём и приближение камеры · V — обзор всей больницы сверху · Q / E / R — вращение 90° · Пробел, 1–3 — скорость · H — теплокарта.")
 
 func show_journal() -> void:

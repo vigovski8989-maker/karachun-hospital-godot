@@ -940,8 +940,9 @@ func _make_puppet_into(e: Dictionary, staff: bool, target_parent: Node) -> CharP
 	if dis_icon != null:
 		# 0.9.5 used emoji text: some phones draw missing glyphs as white rectangles -> bundled icon textures
 		var bl = Sprite3D.new()
-		bl.texture = dis_icon
-		bl.pixel_size = 0.0022
+		bl.texture = StatusBubbles.badge(dis_icon)
+		bl.pixel_size = StatusBubbles.mark_width() / float(bl.texture.get_width())
+		bl.no_depth_test = true   # a sign for the player, not a thing in the room: door frames and walls do not cut it
 		bl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		bl.shaded = false; bl.double_sided = true; bl.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
 		bl.position = Vector3(0, 2.0, 0)
@@ -1003,6 +1004,7 @@ func _queue_prewarm() -> void:
 	_queue_staff_looks()
 	for e in sim.S.pats:
 		_prewarm.append([e, false])
+	for dis in sim.L().diseases: StatusBubbles.badge(DisCue.icon(dis))
 
 func _queue_staff_looks() -> void:
 	_staff_count_seen = sim.S.staff.size()
@@ -1032,6 +1034,7 @@ func _sync_chars(gdt: float) -> void:
 	if cam and cam.has_method("get_focus"): focus = cam.get_focus()
 	var zoom: float = cam.size if cam else 20.0
 	var vs = get_viewport().get_visible_rect().size
+	StatusBubbles.short_side = zoom * minf(1.0, vs.y / maxf(vs.x, 1.0))
 	var camera_space := Transform3D.IDENTITY
 	var half_view := Vector2(INF, INF)
 	if cam and vs.x > 0.0 and vs.y > 0.0 and not audit_all:
@@ -1054,6 +1057,50 @@ func _sync_chars(gdt: float) -> void:
 			puppets[id].queue_free()
 			puppets.erase(id)
 	_separate(gdt)
+	_spread_marks()
+
+# Marks of people standing close together (or on one tile, in a queue) are put one above another instead of on top of
+# each other. Places are worked out on the screen plane about ten times a second, the marks glide to them.
+const MARK_LIFT_MAX := 8.0     # in widths of a mark
+var _marks_wait := 0
+func _spread_marks() -> void:
+	if cam == null: return
+	var ease := 1.0 - exp(-8.0 * clampf(get_process_delta_time(), .004, .1))
+	var up: Vector3 = cam.global_basis.y
+	var marked: Array[CharPuppet] = []
+	for p: CharPuppet in puppets.values():
+		if p.visible and p.mark_on: marked.append(p)
+	_marks_wait -= 1
+	if _marks_wait <= 0:
+		_marks_wait = 6
+		var right: Vector3 = cam.global_basis.x
+		var w := StatusBubbles.mark_width() * .94
+		var queue := []
+		for p in marked:
+			var own := p.mark_at - Vector3(0, maxf(0.0, p.mark_lift) / .7, 0)
+			var spot := Vector2(own.dot(right), own.dot(up))
+			# from the lowest up; the order changes only when somebody has really moved, or neighbours would keep swapping
+			if p.mark_lift < 0.0 or absf(spot.y - p.mark_row) > w * .25: p.mark_row = spot.y
+			queue.append([p.mark_row, p.eid, spot, p])
+		queue.sort_custom(func(a, b): return a[0] < b[0] if a[0] != b[0] else a[1] < b[1])
+		var placed: Array[Vector2] = []
+		for row in queue:
+			var own: Vector2 = row[2]
+			var p: CharPuppet = row[3]
+			var spot := own
+			var top := own.y + w * MARK_LIFT_MAX
+			for other in placed:   # these are kept from the lowest up, so one pass is enough
+				var dx := absf(other.x - spot.x)
+				if dx < w and absf(other.y - spot.y) < sqrt(w * w - dx * dx): spot.y = minf(top, other.y + sqrt(w * w - dx * dx))
+			# a mark keeps the place it has while nobody took it and the free one is not much lower
+			var kept := own + Vector2(0, p.mark_lift_to)
+			if p.mark_lift >= 0.0 and absf(kept.y - spot.y) < w * .6 and not placed.any(func(other: Vector2) -> bool: return other.distance_to(kept) < w * .92): spot = kept
+			placed.append(spot)
+			placed.sort_custom(func(a: Vector2, b: Vector2) -> bool: return a.y < b.y)
+			p.mark_lift_to = spot.y - own.y
+			if p.mark_lift < 0.0: p.mark_lift = p.mark_lift_to
+	for p in marked:
+		if p.mark_lift >= 0.0: p.mark_lift = lerpf(p.mark_lift, p.mark_lift_to, ease)
 
 # Visual-only personal space: anticipate encounters and ease nearby bodies apart without changing sim positions.
 const MIN_SEP := 0.7

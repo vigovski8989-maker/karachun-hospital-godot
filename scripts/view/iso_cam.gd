@@ -106,6 +106,12 @@ func _pan(rel: Vector2) -> void:
 	focus -= right * rel.x * wpp + fwd * (-rel.y) * wpp * pitch_k
 	apply()
 
+# Moves the view so that this point of the ground is seen at this place of the screen.
+func place(point: Vector3, at: Vector2) -> void:
+	focus = point
+	apply()
+	for i in 2: _pan(at - unproject_position(point))   # the second pass takes away what perspective left
+
 func _blocked(pos: Vector2) -> bool:
 	return hud != null and hud.is_blocking(pos)
 

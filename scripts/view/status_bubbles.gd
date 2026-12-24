@@ -27,6 +27,44 @@ static func zoom_visibility(zoom: float, urgent: bool) -> Dictionary:
 	return _VIS_OFF
 
 
+# Marks over patients keep about the same size on the screen: a third larger close up than from the working height.
+# `short_side` is how many metres the shorter side of the screen shows (WorldView sets it every frame), so a wide
+# window and an upright phone get the same marks. The answer is in metres, in steps: each new size rebuilds a quad.
+static var short_side := 22.0
+static func mark_width() -> float:
+	return snappedf(clampf(38.0 - .72 * short_side, 17.0, 33.0) / 540.0 * short_side, .03)
+
+
+# The picture of a disease on a white disc with a rim, in one texture: one quad a head, and it is not lost on any floor.
+# Reading the picture back from video memory may hold a frame on a phone, so WorldView makes those of a level as it loads.
+const BADGE_PX := 144
+const PICTURE_PX := 96
+static var _badges: Dictionary = {}
+static var _disc: Image
+static func badge(picture: Texture2D) -> Texture2D:
+	if picture == null: return null
+	if _badges.has(picture): return _badges[picture]
+	var art := picture.get_image()
+	if art == null or art.is_empty(): return picture   # no pixels to read without a renderer
+	if art.is_compressed(): art.decompress()
+	art.clear_mipmaps()
+	art.convert(Image.FORMAT_RGBA8)
+	if art.get_size() != Vector2i(PICTURE_PX, PICTURE_PX): art.resize(PICTURE_PX, PICTURE_PX, Image.INTERPOLATE_LANCZOS)
+	if _disc == null:
+		_disc = Image.create(BADGE_PX, BADGE_PX, false, Image.FORMAT_RGBA8)
+		for y in BADGE_PX:
+			for x in BADGE_PX:
+				var d := Vector2(x + .5, y + .5).distance_to(Vector2.ONE * BADGE_PX * .5)
+				var c := Color("#ffffff").lerp(Color("#1d6f78"), smoothstep(60.0, 62.0, d))
+				c.a = 1.0 - smoothstep(69.5, 71.5, d)
+				_disc.set_pixel(x, y, c)
+	var out: Image = _disc.duplicate()
+	out.blend_rect(art, Rect2i(0, 0, PICTURE_PX, PICTURE_PX), Vector2i.ONE * ((BADGE_PX - PICTURE_PX) / 2))
+	out.generate_mipmaps()
+	_badges[picture] = ImageTexture.create_from_image(out)
+	return _badges[picture]
+
+
 static func resolve(sim, e: Dictionary, is_staff: bool) -> Dictionary:
 	var st: String = str(e.get("state", ""))
 	if st in ["dead", "gone", "leave"]:

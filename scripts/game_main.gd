@@ -681,15 +681,13 @@ func toggle_high_cam() -> void:
 	var S: Dictionary = sim.S
 	var vsz := get_viewport().get_visible_rect().size
 	var high_z := clampf((float(S.w) + float(S.h)) * (0.72 if vsz.y > vsz.x else 0.94) + 8.0, 44.0, cam.max_allowed_zoom())
-	var work_z := 18.0 if vsz.y > vsz.x else 24.0
 	cam.map_size = Vector2(S.w, S.h)
 	if cam.zoom < high_z * 0.78:
 		cam.focus = Vector3(float(S.w) * 0.5, 0.0, float(S.h) * 0.52)
 		cam.zoom = high_z
 		sim.msg("🔭 Камера поднята над всей больницей")
 	else:
-		cam.focus = Vector3(float(S.ent.x) + 0.5, 0.0, float(S.h) - 6.5)
-		cam.zoom = work_z
+		home_cam()
 		sim.msg("🔍 Рабочая высота камеры")
 	cam.apply()
 	snd("click")
@@ -930,7 +928,7 @@ func _after_new() -> void:
 	if snd_node: snd_node.reset_dispatch()
 	view.reset_level()
 	hud.reset_msgs()
-	center_cam()
+	home_cam()
 	if auto_play:
 		ap = AutoPlayer.new(sim)
 
@@ -962,6 +960,64 @@ func focus_patient(id: int) -> void:
 	cam.apply()
 	hud.show_sel({"k": "pat", "id": id})
 
+# What the player sees first and comes back to: the busiest part of the hospital, close enough to tell people apart.
+# With hardly anybody there it is the built part with the entrance; on an empty plot, the entrance and the hall behind it.
+const HOME_ZOOM := 16.0
+const HOME_ZOOM_MAX := 22.0
+const HOME_PEOPLE := 6
+func home_cam() -> void:
+	var S: Dictionary = sim.S
+	cam.map_size = Vector2(S.w, S.h)
+	var screen := get_viewport().get_visible_rect().size
+	var area: Rect2 = hud.map_area()
+	var wide := 1.0 if screen.y > screen.x else 1.4
+	cam.zoom = HOME_ZOOM * wide
+	cam.apply()   # the tilt goes with the height: measure with that of the new frame, not of the one the camera comes from
+	# the ground as the camera sees it: x to the right, y away from the viewer, both in metres
+	var right := Vector2(cam.global_basis.x.x, cam.global_basis.x.z).normalized()
+	var away := -Vector2(cam.dir.x, cam.dir.z).normalized()
+	var flat := func(p: Vector2) -> Vector2: return Vector2(p.dot(right), p.dot(away))
+	var sight := Vector2(area.size.x, area.size.y / cam.dir.y) / screen.x   # what one metre of zoom shows of the ground
+	var entrance: Vector2 = flat.call(Vector2(float(S.ent.x) + .5, float(S.ent.y)))
+	var people: Array[Vector2] = []
+	for e in S.staff + S.pats:
+		if e.get("state", "") not in ["shift_home", "shift_exit", "gone"] and float(e.y) < float(S.ent.y):
+			people.append(flat.call(Vector2(float(e.x) + .5, float(e.y) + .5)))
+	var seen: Array[Vector2] = []
+	var zoom := HOME_ZOOM
+	if people.size() >= HOME_PEOPLE:
+		# the frame around one of the people that holds the most of the others; of equal ones, the nearest to the entrance
+		var half := sight * HOME_ZOOM * wide * .45
+		var best := -INF
+		for c in people:
+			var inside := people.filter(func(p: Vector2) -> bool: return absf(p.x - c.x) < half.x and absf(p.y - c.y) < half.y)
+			var score := float(inside.size()) - c.distance_to(entrance) * .001
+			if score > best:
+				best = score
+				seen.assign(inside)
+	else:
+		seen.append(entrance)
+		for r in S.rooms:
+			for k: Vector2 in [Vector2.ZERO, Vector2.RIGHT, Vector2.DOWN, Vector2.ONE]:
+				seen.append(flat.call(Vector2(r.x, r.y) + k * Vector2(r.w, r.h)))
+		if S.rooms.is_empty():
+			for k: Vector2 in [Vector2(-8, 0), Vector2(8, 0), Vector2(-8, -14), Vector2(8, -14)]:
+				seen.append(flat.call(Vector2(float(S.ent.x) + .5, float(S.ent.y)) + k))
+	var box := Rect2(seen[0], Vector2.ZERO)
+	for p in seen: box = box.expand(p)
+	if people.size() < HOME_PEOPLE:
+		zoom = clampf(maxf(box.size.x / sight.x, box.size.y / sight.y) / wide * 1.1, HOME_ZOOM, HOME_ZOOM_MAX)
+	var middle := box.get_center()
+	# The street outside is not to take more than about a third of the picture, as long as nobody chosen above leaves it.
+	var shown := sight * zoom * wide
+	var depth := float(S.ent.y) - (right * middle.x + away * middle.y).y
+	var spare := maxf(0.0, shown.y * .45 - box.size.y * .5)
+	middle.y -= signf(away.y) * clampf((minf(shown.x, shown.y) * .3 - depth) / absf(away.y), 0.0, spare)
+	var ground := right * middle.x + away * middle.y
+	cam.zoom = zoom * wide
+	cam.place(Vector3(ground.x, 0, ground.y), area.get_center())
+
+# The middle of the map from the old height. Measurements and harness pictures are framed by it, so it stays as it was.
 func center_cam() -> void:
 	var S: Dictionary = sim.S
 	cam.map_size = Vector2(S.w, S.h)

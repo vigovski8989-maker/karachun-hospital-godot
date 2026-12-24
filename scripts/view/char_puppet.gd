@@ -344,7 +344,7 @@ func _sync_body() -> void:
 
 var skin_mats = []
 var healed_look = false
-var badge: Node3D
+var badge: Sprite3D
 var break_caption: Label3D
 # multipliers on the UBC tan skin texture (>1 = lighter): fair, light, light-olive, tan, brown, dark
 const SKIN_TONES := [Color(1.45, 1.32, 1.2), Color(1.35, 1.2, 1.08), Color(1.22, 1.12, 0.98), Color(1.08, 1.0, 0.92), Color(0.82, 0.7, 0.6), Color(0.58, 0.47, 0.4), Color(1.4, 1.25, 1.15)]
@@ -916,7 +916,6 @@ func _bed_pose(sim, b, sp, view, gdt: float) -> Dictionary:
 var pelvis_h = 0.95
 var lie_direct = false
 var _last_free = null
-# 0.9.7: disease icon sits just above its own head and comes and goes (shown ~2.6 s of every 7 s), never parked in the air
 # 0.9.7: some staff idles stand with feet far apart -> bring each foot to ~11 cm from the body centre line
 func _narrow_legs() -> void:
 	DisCue._undo(self)
@@ -939,17 +938,45 @@ func _narrow_legs() -> void:
 		if absf(after) > absf(before): DisCue._rot(self, sk.get_bone_name(pr[0]), fwd, -2.0 * ang)
 
 static var _dbg_anim = OS.get_environment("DBGANIM") != ""
-func badge_tick(alive: bool, zoom := 24.0) -> void:
-	if badge == null: return
-	var zv: Dictionary = StatusBubbles.zoom_visibility(zoom, false)
-	if not bool(zv.get("badge", true)) or not alive:
-		badge.visible = false
+# The mark over a patient: what is wrong with them, all the time. From 0.9.7 on it came and went (2.6 s of every 7) and was
+# 5 pixels wide from the working height; who is ill with what could not be seen. Something urgent (toilet, out of patience)
+# takes its place while it lasts, anything else sits small at its side.
+var mark_top := 0.0     # how high above the head the mark reaches, metres; the caption stands on it
+var mark_on := false
+var mark_at := Vector3.ZERO     # where the mark is now
+var mark_lift := -1.0           # raised over the marks of the neighbours, metres on the screen (WorldView._spread_marks); -1: just appeared
+var mark_lift_to := 0.0
+var mark_row := 0.0             # its height on the screen by which the marks are put in order
+var mark_head := Vector3.ZERO   # where the head usually is from the body: the mark does not hop with a hiccup or a nod
+func badge_tick(alive: bool, zoom := 24.0, dt := 0.0) -> void:
+	mark_top = 0.0
+	mark_on = false
+	var bubble := th_bubble != null and th_bubble.visible and th_bubble.texture != null
+	var shown: bool = badge != null and alive and not (bubble and th_urgent) and bool(StatusBubbles.zoom_visibility(zoom, false).get("badge", true))
+	if badge: badge.visible = shown
+	if not shown and not bubble:
+		mark_lift = -1.0
 		return
-	var ph = fmod(Time.get_ticks_msec() / 1000.0 + float(eid % 97) * 1.37, 7.0)
-	var a = clampf(ph / 0.4, 0.0, 1.0) * (1.0 - clampf((ph - 2.6) / 0.4, 0.0, 1.0))
-	badge.visible = a > 0.01
-	badge.modulate.a = a
-	badge.global_position = head_world() + Vector3(0, 0.22 + 0.1 * head_scale * head_k, 0)
+	mark_on = true
+	var w := StatusBubbles.mark_width()
+	# seen from above at about 48 degrees a metre up is .7 of a metre on the screen
+	var lift := maxf(0.0, mark_lift)
+	var head := head_world() - global_position
+	mark_head = head if mark_lift < 0.0 or mark_head.distance_to(head) > 1.2 else mark_head.lerp(head, 1.0 - exp(-1.5 * dt))
+	var at := global_position + mark_head + Vector3(0, (w * .5 + .14 * head_scale * head_k + lift) / .7, 0)
+	mark_at = at
+	mark_top = (w + .14 + lift) / .7
+	if shown:
+		_mark(badge, w)
+		badge.global_position = at
+	if bubble:
+		_mark(th_bubble, w * (1.0 if th_urgent else .66))
+		var cam := get_viewport().get_camera_3d() if shown else null
+		th_bubble.global_position = at + (cam.global_basis.x * w * .72 if cam else Vector3.ZERO)
+
+func _mark(sprite: Sprite3D, width: float) -> void:
+	var px := width / float(sprite.texture.get_width())
+	if not is_equal_approx(sprite.pixel_size, px): sprite.pixel_size = px
 
 # its waiting place is in the row outside the entrance and it is there (or moving up by one place), not walking past
 static func _waits_outside(sim, e: Dictionary) -> bool:
@@ -2362,7 +2389,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		var hk2 = head_k * head_scale
 		skel.set_bone_pose_scale(head_idx, Vector3(hk2 / shape.x, hk2, hk2 / shape.z))
 	if cue.has("story_time") and refresh_pose: DisCue.StorySymptoms.after_pose(self)
-	if badge: badge_tick(st != "dead", cam_zoom)
+	if not is_staff: badge_tick(st != "dead", cam_zoom, gdt)
 	var show_cap = bubble_only if (bubble_only and st != "dead") else (speech if st not in ["enter", "treat", "dead", "escort", "crisis"] else null)
 	_sync_break_caption(null if st == "tryst" else show_cap, cam_zoom)
 	_hose(hose_to, dis_k == "moonboots")
@@ -2403,6 +2430,7 @@ func _sync_break_caption(line, zoom := 24.0) -> void:
 		break_caption.outline_size = 9
 		break_caption.outline_modulate = Color("#162c29")
 		break_caption.pixel_size = .0038
+		break_caption.no_depth_test = not is_staff   # goes with the mark it stands on
 		break_caption.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		break_caption.width = 340.0
 		break_caption.line_spacing = -2.0
@@ -2411,7 +2439,7 @@ func _sync_break_caption(line, zoom := 24.0) -> void:
 	break_caption.visible = true
 	var caption := str(line)
 	if break_caption.text != caption: break_caption.text = caption
-	break_caption.global_position = head_world() + Vector3(0, .52, 0)
+	break_caption.global_position = head_world() + Vector3(0, maxf(.52, mark_top + .25), 0)
 
 var elder_cane: Node3D = null
 
@@ -2901,6 +2929,7 @@ func _sitting_clip(sim, actor: Dictionary, view) -> String:
 # 1.0.0 + 2.1.0 P3.3: crisp procedural status bubbles for patients & staff with zoom LOD decluttering
 var th_bubble: Sprite3D = null
 var th_key := ""
+var th_urgent := false
 var _thought_st := ""
 var _sync_frame := -2
 func _sync_thought(sim, e, zoom := 24.0) -> void:
@@ -2919,12 +2948,15 @@ func _sync_thought(sim, e, zoom := 24.0) -> void:
 		th_bubble.pixel_size = 0.0052
 		th_bubble.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		th_bubble.shaded = false; th_bubble.double_sided = true; th_bubble.alpha_cut = SpriteBase3D.ALPHA_CUT_DISABLED
+		th_bubble.no_depth_test = not is_staff
 		th_bubble.position = Vector3(0.46, 2.08, 0)
 		th_bubble.render_priority = 2
 		add_child(th_bubble)
+	th_urgent = urgent
 	if k != th_key:
 		th_key = k
 		th_bubble.texture = StatusBubbles.icon(k)
+	th_bubble.visible = th_bubble.texture != null
+	if not is_staff: return   # over a patient badge_tick() sets the size and the place
 	var px := clampf(0.0046 + maxf(0.0, zoom - 20.0) * 0.00018, 0.0046, 0.0072)
 	if th_bubble.pixel_size != px: th_bubble.pixel_size = px   # each set rebuilds the quad
-	th_bubble.visible = th_bubble.texture != null
