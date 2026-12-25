@@ -507,8 +507,8 @@ func rebuild(structure_changed: bool) -> void:
 			lab.position = Vector3(lx + lw * 0.5, 0.92, ly + lh * 0.5)
 			dyn_root.add_child(lab)
 	for r in S.rooms:
+		if r.type == "lab": _lab_stool(r)     # every place of a big lab has its own patient sitting at it
 		if r.get("par"): continue
-		if r.type == "lab": _lab_stool(r)
 		var room_data: Dictionary = sim.drm(r.type)
 		var tier := int(r.get("tier", 0))
 		plates[r.id] = WorldBuild.InteriorArt.room_plate(dyn_root, r.type, room_data.name, wb.zone_color(r.type), tier)
@@ -521,6 +521,7 @@ func _lab_stool(r) -> void:
 	var f = Vector3(sin(yw), 0, cos(yw))
 	var c = Vector3(float(sp.x) + .5, 0, float(sp.y) + .5) - f * 0.14
 	var n = Node3D.new(); n.position = c
+	n.set_meta("lab_stool", true)
 	var mt = Geo.mat(Color(0.25, 0.27, 0.3), 0.4, 0.5)
 	var seat = Geo.mat(Color(0.2, 0.45, 0.75), 0.55)
 	var cy = CylinderMesh.new(); cy.top_radius = .19; cy.bottom_radius = .19; cy.height = .06; cy.radial_segments = 16
@@ -1033,6 +1034,7 @@ func _sync_chars(gdt: float) -> void:
 			puppets.erase(id)
 	_separate(gdt)
 	_spread_marks()
+	_part_captions()
 
 # Marks of people standing close together (or on one tile, in a queue) are put one above another instead of on top of
 # each other. Places are worked out on the screen plane about ten times a second, the marks glide to them.
@@ -1074,6 +1076,66 @@ func _spread_marks() -> void:
 			if p.mark_lift < 0.0: p.mark_lift = lift
 	for p in marked:
 		if p.mark_lift >= 0.0: p.mark_lift = lerpf(p.mark_lift, p.mark_lift_to, ease)
+
+# Lines said over heads are big enough to read, so two people talking side by side would have one line over the other. They
+# stand as in a chat, the answer under the question, and cover neither the heads of the talkers nor anybody's mark. A line
+# that would have to go too far from its head (a dense queue) is not shown. Places are worked out together with those of
+# the marks, the lines glide to them.
+const CAPTION_RISE_MAX := 7.0     # in letters
+func _part_captions() -> void:
+	if cam == null: return
+	var ease := 1.0 - exp(-8.0 * clampf(get_process_delta_time(), .004, .1))
+	var right: Vector3 = cam.global_basis.x
+	var up: Vector3 = cam.global_basis.y
+	var said: Array[CharPuppet] = []
+	for p: CharPuppet in puppets.values():
+		if not p.visible or not p.caption_on: continue
+		p.caption_lift = lerpf(p.caption_lift, p.caption_lift_to, ease)
+		said.append(p)
+	if said.is_empty() or _marks_wait != 6: return
+	said.sort_custom(func(a, b): return a.caption_since > b.caption_since if a.caption_since != b.caption_since else a.eid > b.eid)
+	var w := StatusBubbles.mark_width()
+	var marks := []
+	for p: CharPuppet in puppets.values():
+		if p.visible and p.mark_on: marks.append([p, Rect2(p.mark_at.dot(right) - w * .4, p.mark_at.dot(up) - w * .4, w * .8, w * .8)])
+	for p in said:
+		var head := p.head_world()
+		marks.append([p, Rect2(head.dot(right) - .16, head.dot(up) - .1, .32, .3)])
+	var letter := StatusBubbles.caption_pixel() * StatusBubbles.CAPTION_FONT
+	var taken: Array[Rect2] = []
+	for p in said:
+		var size := p.caption_size * p.break_caption.pixel_size
+		var own: Vector3 = p.break_caption.global_position - Vector3(0, p.caption_lift_now, 0)
+		var rect := Rect2(own.dot(right) - size.x * .5, own.dot(up), size.x, size.y).grow(letter * .15)
+		var others: Array[Rect2] = taken.duplicate()
+		for row in marks:
+			if row[0] != p: others.append(row[1])
+		var most := letter * CAPTION_RISE_MAX * (.8 if p.caption_waits else 1.0)     # not in and out while somebody walks by
+		var rise := _clear_rise(rect, others, most)
+		# it keeps the place it has until there is plenty of room lower down, or a nod would send it up and down
+		var now := p.caption_lift_to * up.y
+		if not p.caption_waits and rise < now and _clear_rise(Rect2(rect.position + Vector2(0, now), rect.size).grow(-letter * .2), others, most) == 0.0 \
+			and _clear_rise(rect.grow(letter * .5), others, most) > rise + letter: rise = now
+		var waited := p.caption_waits
+		p.caption_waits = rise > most
+		if p.caption_waits: continue
+		p.caption_lift_to = rise / up.y     # it goes up in the world, and the camera sees that from above
+		if waited: p.caption_lift = p.caption_lift_to
+		rect.position.y += rise
+		taken.append(rect)
+
+# How far this rectangle has to go up to be clear of the others; INF when that is more than `most`.
+func _clear_rise(rect: Rect2, others: Array[Rect2], most: float) -> float:
+	var from := rect.position.y
+	var blocked := true
+	while blocked:
+		blocked = false
+		for other in others:
+			if not other.intersects(rect): continue
+			rect.position.y = other.end.y + .01
+			blocked = true
+		if rect.position.y - from > most: return INF
+	return rect.position.y - from
 
 # How far these discs have to go up, from `lift` on, to touch none of those already placed.
 func _clear_lift(own: Vector2, lift: float, discs: Array[Vector3], placed: Array[Vector3]) -> float:
@@ -1265,13 +1327,13 @@ func _update_pose_cadence(zoom: float, view_px: Vector2) -> void:
 var _plates_for := Vector3.INF     # the height and the side they were placed for
 func _place_plates(zoom: float) -> void:
 	if cam == null: return
+	var short := StatusBubbles.short_side
+	var letter := clampf(18.5 - .25 * short, 10.0, 16.0) / 540.0 * short
+	if ambulance_view: ambulance_view.place_plate(cam.global_position, letter)
 	var away := -cam.global_basis.z
 	var key := Vector3(snappedf(zoom, .1), signf(away.x), signf(away.z))
 	if key == _plates_for: return
 	_plates_for = key
-	var short := StatusBubbles.short_side
-	var letter := clampf(18.5 - .25 * short, 10.0, 16.0) / 540.0 * short
-	if ambulance_view: ambulance_view.plate.scale = Vector3.ONE * letter
 	for r in sim.S.rooms:
 		var plate: Node3D = plates.get(r.id)
 		if not is_instance_valid(plate): continue

@@ -71,6 +71,7 @@ var hud_t = 0.0
 var bottom_pc: PanelContainer
 var _last_chips = ""
 var _pending_notice: Dictionary = {}
+var _pending_fines: Array[Dictionary] = []
 var _notice_history: Dictionary = {}
 var _notice_clock := 0.0
 var _inbox_skin := ""
@@ -609,16 +610,18 @@ func _hud() -> void:
 	top_name.tooltip_text = clinic_name
 	var challenge: Dictionary = S.get("challenge", {})
 	top_context.text = str(Sim.Challenges.MODES[challenge.mode].name) if not challenge.is_empty() else ("Песочница" if S.get("sandbox") else "Уровень %02d" % (int(S.lv) + 1))
-	if not compact: top_context.text += "  ·  " + Sim.Duty.clock_text(sim)
+	if not compact: top_context.text += "  ·  " + _part_of_day().to_lower()
 	top_context.add_theme_color_override("font_color", Color("#536d9f") if Sim.Duty.night(sim) else UIKit.MUTED)
 	top_money.text = _money(int(S.money))
 	top_money.add_theme_color_override("font_color", UIKit.DANGER if S.money < 0 else UIKit.ACCENT)
 	top_rep.text = str(int(round(S.rep)))
 	var m = int(floor(S.day / float(sim.MONTH_DAYS)))
 	var date := "%02d/%02d" % [int(S.day) % sim.MONTH_DAYS + 1, m + 1]
-	top_date.text = Sim.Duty.clock_text(sim) if compact else date
-	top_date.get_parent().get_child(0).text = date if compact else "День / мес"
-	top_date.tooltip_text = "День %d · месяц %d · %s" % [int(S.day) % sim.MONTH_DAYS + 1, m + 1, Sim.Duty.clock_text(sim)]
+	# One round of the clock takes four dates (HospitalDuty.CYCLE), so hours next to a date looked broken: the date changed
+	# at noon and by the evening once more. Here only the part of the day; the hours are where the shifts are set.
+	top_date.text = date
+	top_date.get_parent().get_child(0).text = _part_of_day() if compact else "День / мес"
+	top_date.tooltip_text = "День %d · месяц %d · %s" % [int(S.day) % sim.MONTH_DAYS + 1, m + 1, _part_of_day().to_lower()]
 	var target: int = int(sim.L().goals.cured) if challenge.is_empty() else int(Sim.Challenges.MODES[challenge.mode].goal)
 	top_cured.text = str(int(S.cured)) if S.get("sandbox") and challenge.is_empty() else "%d / %d" % [int(S.cured), target]
 	if goals_star_lbl:
@@ -708,6 +711,11 @@ func _hud() -> void:
 	if ts >= 0: tut_lbl.text = sim.TUT_TEXT[ts]
 	_sync_tutorial_arrow(ts)
 
+func _part_of_day() -> String:
+	var hour: float = Sim.Duty.hour(sim)
+	if Sim.Duty.night(sim): return "Ночь"
+	return "Утро" if hour < 11.0 else ("День" if hour < 17.0 else "Вечер")
+
 func _sync_tutorial_arrow(step: int) -> void:
 	var available := step >= 0 and step < TUTORIAL_NAV.size() and not panel.visible and not modal_bg.visible and not build_bar.visible
 	if not available:
@@ -741,12 +749,18 @@ func _msgs(dt := 0.0) -> void:
 	shown_msgs = sim.msg_serial
 	if count > 0:
 		for m in sim.msgs.slice(sim.msgs.size() - count):
+			if _is_fine(m.text):
+				if _pending_fines.any(func(other): return other.text == m.text): continue     # five infected sent home at once
+				_pending_fines.append(m.merged({"urgent": true}, true))     # stays as long as a warning and looks like one
+				continue
 			if not m.urgent and _pending_notice.get("urgent"): continue
 			if float(_notice_history.get(_notice_key(m), -100.0)) + 22.0 > _notice_clock: continue
 			_pending_notice = m
-	if current or _pending_notice.is_empty(): return
-	var m := _pending_notice
-	_pending_notice = {}
+	if current and not _pending_fines.is_empty() and not _is_fine(current.notice_text): current = null     # not after nine seconds of a sneeze
+	if current: return
+	var m: Dictionary = _pending_notice if _pending_fines.is_empty() else _pending_fines.pop_front()
+	if m.is_empty(): return
+	if not _is_fine(m.text): _pending_notice = {}
 	if _notice_history.size() > 64: _notice_history.clear()
 	_notice_history[_notice_key(m)] = _notice_clock
 	_clear(msg_box)
@@ -758,6 +772,11 @@ func _msgs(dt := 0.0) -> void:
 		_clear(msg_box)
 		_open_attention_item(action, id))
 	msg_box.add_child(notice)
+
+# Money or reputation taken from the player: these are shown first and none of them gets lost. The inspector once took
+# $13 500, and the message about it gave way to one more "sneezed in the queue".
+static func _is_fine(text: String) -> bool:
+	return "штраф −" in text or "ЧП провалено" in text
 
 func _notice_key(message: Dictionary) -> String:
 	var copy: String = message.text
@@ -773,6 +792,7 @@ func reset_msgs() -> void:
 	journal_start = shown_msgs
 	_clear(msg_box)
 	_pending_notice.clear()
+	_pending_fines.clear()
 	_notice_history.clear()
 	_notice_clock = 0.0
 	_queue_refresh = 0.0

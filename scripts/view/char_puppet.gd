@@ -355,6 +355,13 @@ var skin_mats = []
 var healed_look = false
 var badge: Sprite3D
 var break_caption: Label3D
+var caption_on := false         # there is a line to say and the camera is near enough
+var caption_waits := false      # no room for it among the others' (WorldView._part_captions)
+var caption_lift := 0.0         # m, over the others' lines and marks
+var caption_lift_to := 0.0
+var caption_lift_now := 0.0     # the lift it was drawn with
+var caption_since := 0          # ms, when this line began
+var caption_size := Vector2.ZERO     # of the text, in pixels of the font
 # multipliers on the UBC tan skin texture (>1 = lighter): fair, light, light-olive, tan, brown, dark
 const SKIN_TONES := [Color(1.45, 1.32, 1.2), Color(1.35, 1.2, 1.08), Color(1.22, 1.12, 0.98), Color(1.08, 1.0, 0.92), Color(0.82, 0.7, 0.6), Color(0.58, 0.47, 0.4), Color(1.4, 1.25, 1.15)]
 static var _pat_tex = {}
@@ -2452,18 +2459,20 @@ func _wait_pose(style: int, weight: float) -> void:
 
 func _sync_break_caption(line, zoom := 24.0) -> void:
 	var zv: Dictionary = StatusBubbles.zoom_visibility(zoom, false)
-	var allow_cap: bool = line != null and bool(zv.get("caption", true))
+	var allow_cap: bool = line != null and bool(zv.get("caption", true)) and StatusBubbles.short_side <= StatusBubbles.CAPTION_SIDE_MAX
+	caption_on = allow_cap
 	if not allow_cap:
+		caption_since = 0
 		if break_caption != null: break_caption.visible = false
 		return
 	if break_caption == null:
 		break_caption = Label3D.new()
 		break_caption.font = UIKit.font_800
 		break_caption.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		break_caption.font_size = 28
+		break_caption.font_size = StatusBubbles.CAPTION_FONT
+		break_caption.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 		break_caption.outline_size = 9
 		break_caption.outline_modulate = Color("#162c29")
-		break_caption.pixel_size = .0038
 		break_caption.render_priority = 7
 		break_caption.outline_render_priority = 6
 		break_caption.no_depth_test = true   # goes with the mark it stands on
@@ -2472,10 +2481,17 @@ func _sync_break_caption(line, zoom := 24.0) -> void:
 		break_caption.line_spacing = -2.0
 		break_caption.modulate = Color("#fff2d1")
 		add_child(break_caption)
-	break_caption.visible = true
 	var caption := str(line)
-	if break_caption.text != caption: break_caption.text = caption
-	break_caption.global_position = head_world() + Vector3(0, maxf(.52, mark_top + .25), 0)
+	if break_caption.text != caption or caption_since == 0:
+		break_caption.text = caption
+		caption_size = break_caption.font.get_multiline_string_size(caption, HORIZONTAL_ALIGNMENT_CENTER, break_caption.width, break_caption.font_size)
+		caption_since = Time.get_ticks_msec()
+		caption_waits = true     # until WorldView has found room for it, a tenth of a second at most
+	break_caption.visible = not caption_waits
+	var px := StatusBubbles.caption_pixel()
+	if not is_equal_approx(break_caption.pixel_size, px): break_caption.pixel_size = px
+	caption_lift_now = caption_lift
+	break_caption.global_position = head_world() + Vector3(0, maxf(.35, mark_top + .08) + caption_lift, 0)
 
 var elder_cane: Node3D = null
 

@@ -5,6 +5,7 @@ const Expansion = preload("res://scripts/sim/hospital_expansion.gd")
 var plate: Node3D
 var van := Node3D.new()
 var beacons: Array[MeshInstance3D] = []
+const PLATE_AT := Vector3(0, .1, 2.6)     # by the road: over the ramp it hid the stretcher and whoever lay on it
 var painted_bay := Node3D.new()
 var rear_doors: Array[Node3D] = []
 var stretchers := {}
@@ -29,7 +30,7 @@ func _ready() -> void:
 		Geo.box(painted_bay, Vector3(.065, .028, 1.8), marker, Vector3(x, -.01, -1.7), 0)
 	plate = WorldBuild.InteriorArt.room_plate(painted_bay, "", "Вход для скорой", Color("#b84b3e"), 0)
 	plate.scale = Vector3.ONE * .4     # WorldView._place_plates() keeps it the size of the others
-	plate.position = Vector3(0, 1.5, -1.8)
+	plate.position = PLATE_AT
 	for x in [-2.15, 2.15]:
 		Geo.box(painted_bay, Vector3(.07, .014, 2.4), paint, Vector3(x, -.12, 0), 0)
 	Geo.box(painted_bay, Vector3(4.3, .014, .07), paint, Vector3(0, -.12, 1.18), 0)
@@ -110,6 +111,14 @@ func sync(sim, gdt := 0.0, view = null) -> void:
 	for i in beacons.size():
 		var light := beacons[i].material_override as StandardMaterial3D
 		light.emission_energy_multiplier = 1.35 if int(sim.S.t * 7 + i) % 2 == 0 else .12
+
+# Letters of this height, in metres. The plate comes 5 m nearer to the eye and gets smaller by as much: on the screen it
+# is the same, and the cars of the street do not drive over it.
+func place_plate(eye: Vector3, letter: float) -> void:
+	var at := painted_bay.global_transform * PLATE_AT
+	var near := clampf(5.0 / maxf(1.0, at.distance_to(eye)), 0.0, .5)
+	plate.global_position = at.lerp(eye, near)
+	plate.scale = Vector3.ONE * letter * (1.0 - near)
 
 func clear_stretchers() -> void:
 	for trolley in stretchers.values(): trolley.queue_free()

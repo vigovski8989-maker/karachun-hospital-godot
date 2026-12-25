@@ -25,6 +25,11 @@ func _run() -> void:
 		await _marks(view)
 		await _names(view)
 	_made_beforehand()
+	await _said()
+	await _lab_stools()
+	await _ambulance_plate()
+	await _fine_is_shown()
+	_date_and_day()
 	await _pile()
 	await _queue_label()
 	game.queue_free()
@@ -125,6 +130,183 @@ func _made_beforehand() -> void:
 			read += 1
 			_check(StatusBubbles._badges.has(picture), "the mark of %s is made while the level loads" % dis)
 	print("pictures checked: ", read)
+	if read == 0: return
+	for dis in sim.D.dis:
+		var picture: Texture2D = DisCue.icon(dis)
+		if picture: _check(_stands_out(StatusBubbles.badge(picture).get_image(), picture.get_image()) > .15, "the picture of %s stands out on its mark" % dis)
+
+# the share of the inside of the mark that differs in colour from the disc under the picture
+func _stands_out(mark: Image, picture: Image) -> float:
+	var disc := StatusBubbles.DISC_FOR_PALE if StatusBubbles.is_pale(picture) else StatusBubbles.DISC
+	var middle := mark.get_width() * .5
+	var seen := 0
+	var all := 0
+	for y in range(0, mark.get_height(), 2):
+		for x in range(0, mark.get_width(), 2):
+			if Vector2(x - middle, y - middle).length() > 57.0: continue
+			var c := mark.get_pixel(x, y)
+			all += 1
+			seen += int(Vector3(c.r - disc.r, c.g - disc.g, c.b - disc.b).length() > .35)
+	return float(seen) / all
+
+# lines over heads: letters big enough to read, two of them never one over another
+func _said() -> void:
+	root.size = Vector2i(540, 1200)
+	for i in 3: await process_frame
+	var pats := _patients([Vector2(16, 11), Vector2(17, 11), Vector2(18, 12), Vector2(24, 14)])
+	for p in pats: p.story_line = "Меня к вам отправили по рекомендации."
+	game.cam.focus = Vector3(19, 0, 12)
+	for zoom in [8.0, 14.0, 22.0, 32.0]:
+		game.cam.zoom = zoom
+		game.cam.apply()
+		await _settle(30)
+		var said := _lines_apart("zoom %d" % zoom)
+		_check(said == 0 if zoom > StatusBubbles.CAPTION_SIDE_MAX else said >= 2, "zoom %d: lines said %d" % [zoom, said])
+	# two of the staff talk to each other: the question and the answer are both seen
+	for beside: Vector2 in [Vector2(1, 0), Vector2(0, 1), Vector2(1, 1), Vector2(2, 0)]:
+		game.start_level(6, false)
+		sim = game.sim
+		sim.S.money = 1000000
+		sim.S.staff = []
+		for i in 2:
+			sim.hire("nurse", 0)
+			sim.S.staff[i].merge({"x": 17.0 + beside.x * i, "y": 13.0 + beside.y * i, "state": "idle", "path": [], "break_line": ["После смены расскажешь?", "Буду ждать у выхода."][i]}, true)
+		game.view.audit_all = true
+		game.cam.focus = Vector3(18, 0, 13)
+		for zoom in [10.0, 16.0, 22.0]:
+			game.cam.zoom = zoom
+			game.cam.apply()
+			await _settle(150)
+			var least := INF
+			var most := -INF
+			for i in 90:
+				game.view.sync(1.0 / 30.0)
+				var to: float = game.view.puppets[sim.S.staff[1].id].caption_lift_to
+				least = minf(least, to)
+				most = maxf(most, to)
+			_check(most - least < .3, "zoom %d, %s apart: a line keeps its place while they nod (%.2f m)" % [zoom, beside, most - least])
+			await _settle(150)
+			var heard := _lines_apart("zoom %d, a talk" % zoom)
+			_check(heard == 2, "zoom %d, %s apart: both lines of a talk are seen (%d)" % [zoom, beside, heard])
+			if heard < 2: continue
+			var asks: CharPuppet = game.view.puppets[sim.S.staff[0].id]
+			var answers: CharPuppet = game.view.puppets[sim.S.staff[1].id]
+			var foot: Vector2 = game.cam.unproject_position(answers.break_caption.global_position)
+			_check(game.cam.unproject_position(asks.break_caption.global_position).y < foot.y or absf(game.cam.unproject_position(asks.global_position).x - foot.x) > 60.0, "zoom %d, %s apart: the answer stands under the question" % [zoom, beside])
+			var line := answers.caption_size * answers.break_caption.pixel_size * root.size.x / StatusBubbles.short_side
+			_check(not Rect2(foot - Vector2(line.x * .5, line.y), line).has_point(game.cam.unproject_position(asks.head_world())), "zoom %d, %s apart: no line over the face of the other" % [zoom, beside])
+
+# how many lines are said over heads; they can be read, and cover neither one another nor the marks of others
+func _lines_apart(at: String) -> int:
+	var rects: Array[Rect2] = []
+	var metre := root.size.x / StatusBubbles.short_side
+	for pp: CharPuppet in game.view.puppets.values():
+		if pp.break_caption == null or not pp.break_caption.visible: continue
+		var letters := pp.break_caption.font_size * pp.break_caption.pixel_size * metre
+		_check(letters >= 10.5 and letters <= 16.0, "%s: a line can be read (%.1f px)" % [at, letters])
+		var size := pp.caption_size * pp.break_caption.pixel_size * metre
+		var foot: Vector2 = game.cam.unproject_position(pp.break_caption.global_position)
+		var rect := Rect2(foot - Vector2(size.x * .5, size.y), size)
+		_check(not rects.any(func(other: Rect2): return other.grow(-2.0).intersects(rect.grow(-2.0))), "%s: no line runs into another" % at)
+		for other: CharPuppet in game.view.puppets.values():
+			if other != pp and other.mark_on: _check(not rect.has_point(game.cam.unproject_position(other.mark_at)), "%s: a line covers the mark of another" % at)
+		rects.append(rect)
+	return rects.size()
+
+func _built(plan: Dictionary) -> Dictionary:
+	while sim.validRoom(plan) != null and plan.x < sim.S.w: plan.x += 1
+	_check(sim.buildRoom(plan) == null, "%s is built" % plan.type)
+	return sim.rooms_of(plan.type).filter(func(r): return not r.get("par") and not r.get("bed_parent"))[-1]
+
+# a big lab has several places, and there is a stool under the patient at each of them
+func _lab_stools() -> void:
+	game.start_level(6, false)
+	sim = game.sim
+	sim.S.money = 1000000
+	var places: Array = sim.v25Group(_built({"type": "lab", "x": 3, "y": 3, "w": 11, "h": 7, "side": 0}))
+	await _settle(12)
+	_check(places.size() >= 3, "a big lab has several places (%d)" % places.size())
+	var stools: Array = game.view.find_children("*", "", true, false).filter(func(n): return n.has_meta("lab_stool"))
+	for r in places:
+		var spot: Dictionary = sim.spotPatient(r)
+		_check(stools.any(func(n): return Vector2(n.global_position.x - spot.x - .5, n.global_position.z - spot.y - .5).length() < .45), "a stool at the place %d:%d of the lab" % [spot.x, spot.y])
+	_check(stools.size() == places.size(), "one stool for a place (%d for %d)" % [stools.size(), places.size()])
+
+# the name of the ambulance entrance is seen from every side and hides neither the stretcher at it nor its patient
+func _ambulance_plate() -> void:
+	game.start_level(6, false)
+	sim = game.sim
+	sim.S.money = 1000000
+	_built({"type": "intake", "x": 2, "y": int(sim.S.h) - 7, "w": 8, "h": 6, "side": 0})
+	var x: int = Sim.Expansion.unload_x(sim)
+	var p: Dictionary = sim.spawnPatient()
+	p.merge({"x": float(x), "y": float(sim.S.h) - .1, "need": "intake", "state": "stretcher", "path": [],
+		"transport": {"unload": 9.0, "wait": 0.0, "carrier": null, "moving": false, "warned": false, "outside": true}}, true)
+	game.view.audit_all = true
+	game.cam.focus = Vector3(x, 0, sim.S.h)
+	for turn in 4:
+		for zoom in [8.0, 16.0, 22.0, 30.0]:
+			game.cam.zoom = zoom
+			game.cam.apply()
+			await _settle(20)
+			var plate: Node3D = game.view.ambulance_view.plate
+			var size: Vector2 = (plate.get_meta("size") as Vector2) * plate.scale.x
+			var middle: Vector2 = game.cam.unproject_position(plate.global_position)
+			var pixels: float = game.cam.unproject_position(plate.global_position + game.cam.global_basis.x).distance_to(middle)
+			var rect := Rect2(middle - size * pixels * .5, size * pixels)
+			_check(plate.scale.x * pixels > 9.0, "turn %d, zoom %d: the name of the entrance can be read" % [turn, zoom])
+			var trolley: Node3D = game.view.ambulance_view.stretchers[p.id]
+			var hidden := 0
+			for along in [-.8, 0.0, .8]:
+				for up in [.5, .9]: hidden += int(rect.grow(4.0).has_point(game.cam.unproject_position(trolley.to_global(Vector3(0, up, along)))))
+			_check(hidden == 0, "turn %d, zoom %d: the name of the entrance hides the stretcher (%d)" % [turn, zoom, hidden])
+			var pp: CharPuppet = game.view.puppets[p.id]
+			_check(not pp.mark_on or not rect.has_point(game.cam.unproject_position(pp.mark_at)), "turn %d, zoom %d: nor the mark of the patient" % [turn, zoom])
+		game.rotate_cam()
+		for i in 60: game.cam._process(.1)     # all the way round, however fast the frames go
+
+# money taken as a fine is told about, whatever else happens that second
+func _fine_is_shown() -> void:
+	game.start_level(1, false)
+	sim = game.sim
+	var hud = game.hud
+	hud._msgs(60.0)
+	hud._msgs(60.0)
+	var sneeze := "🤧 Заразный пациент %s чихнул в очереди и заразил Родиона! Нужна вакцинация!"
+	sim.msg(sneeze % "Ульяна", true)
+	hud._msgs(.1)
+	sim.msg("🦠 Инспектор нашёл 9 заражённых: штраф −$13500")
+	sim.msg(sneeze % "Евгения", true)
+	hud._msgs(.1)
+	await process_frame
+	var notice = hud._active_notice()
+	_check(notice != null and "13500" in notice.notice_text, "the fine is shown at once: %s" % (notice.notice_text if notice else "nothing"))
+	hud._msgs(6.5)
+	_check(hud._active_notice() == notice, "and stays as long as a warning")
+	sim.msg("🚑 ЧП провалено: спасено 1/3 — репутация −20")
+	sim.msg("🦠 Инспектор нашёл 2 заражённых: штраф −$3000")
+	var told := []
+	for i in 30:
+		hud._msgs(1.0)
+		await process_frame
+		var shown = hud._active_notice()
+		if shown and shown.notice_text not in told: told.append(shown.notice_text)
+	var all := " | ".join(told)
+	for i in 5: sim.msg("🦠 Заразного отправили домой: штраф −$1500")
+	hud._msgs(.1)
+	_check(hud._pending_fines.is_empty(), "the same words do not stand in the queue five times")
+	_check("ЧП провалено" in all and "$3000" in all, "two losses in a row are both told about: %s" % all)
+
+# the box with the date never shows hours: one round of the clock takes four dates
+func _date_and_day() -> void:
+	var hud = game.hud
+	var parts := {}
+	for i in 64:
+		sim.S.t = i * .5
+		hud._hud()
+		_check(":" not in hud.top_date.text and ":" not in hud.top_context.text, "no hours by the date: %s, %s" % [hud.top_date.text, hud.top_context.text])
+		parts[hud._part_of_day()] = true
+	_check(parts.size() == 4, "all four parts of the day come round (%s)" % ", ".join(parts.keys()))
 
 func _marks(view: String) -> void:
 	var places := []
@@ -209,6 +391,9 @@ func _crowd(places: Array, who: String, queue := false) -> void:
 		game.cam.apply()
 		await _settle(150)
 		if queue: _label_over(zoom)
+		for i in range(0, pats.size(), 4): pats[i].story_line = "Меня к вам отправили по рекомендации."
+		await _settle(40)
+		_lines_apart("zoom %d, %s" % [zoom, who])
 		# the picture takes two thirds of the disc: from .7 on no picture is covered, even when somebody hops
 		_check(_nearest_marks() > .7, "zoom %d: marks of %s do not cover one another (%.2f of a width apart)" % [zoom, who, _nearest_marks()])
 		var before := {}
