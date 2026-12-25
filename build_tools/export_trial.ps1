@@ -26,7 +26,7 @@ foreach ($need in @($exe, (Join-Path $Toolchain 'android_debug.apk'), (Join-Path
 }
 
 # /MIR keeps the staging copy identical to the project; /XD also protects the staging .godot import cache.
-robocopy $root $stage /MIR /XJ /XD .git .godot dist docs keys .agents .codex .aws export_templates /R:1 /W:1 /NJH /NJS /NDL /NFL /NP
+robocopy $root $stage /MIR /XJ /XD .git .godot .claude dist docs keys .agents .codex .aws export_templates /R:1 /W:1 /NJH /NJS /NDL /NFL /NP
 if ($LASTEXITCODE -ge 8) { throw "Project copy failed ($LASTEXITCODE)" }
 
 $presets = [IO.File]::ReadAllText((Join-Path $root 'export_presets.cfg'))
