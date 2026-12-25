@@ -897,7 +897,9 @@ func _make_puppet_into(e: Dictionary, staff: bool, target_parent: Node) -> CharP
 		shoe = Color(0.95, 0.95, 0.95) if e.type == "nurse" else (Color(0.1, 0.1, 0.1) if e.type in ["doctor", "receptionist"] else Color(0.2, 0.2, 0.22))
 	p.set_look(tone, shoe, dis_look)
 	if staff: StaffFaces.apply(p, e.type, StaffProfiles.portrait_variant(e))
-	if vip_role != "" and OS.get_environment("LOOK_GLB").is_empty(): StaffFaces.apply(p, vip_role, vip_variant)
+	if vip_role != "" and OS.get_environment("LOOK_GLB").is_empty():
+		StaffFaces.apply(p, vip_role, vip_variant)
+		StaffFaces.dress_guest(p, vip_role, vip_variant)
 	if staff: _staff_department(p, e)
 	if staff and e.type == "doctor" and p.get_meta("vis_role") != "doctor":
 		p.set_duty_uniform(str(p.get_meta("vis_role")))

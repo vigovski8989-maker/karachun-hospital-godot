@@ -17,7 +17,7 @@ class PolaroidPortrait extends Control:
 		scale_factor = p_scale
 		custom_minimum_size = Vector2(124.0, 138.0) * p_scale
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var portrait_role: String = role if role in ["doctor", "nurse", "receptionist", "dispatcher", "handyman", "orderly"] else "doctor"
+		var portrait_role: String = role if role.trim_prefix("guest_") in ["doctor", "nurse", "receptionist", "dispatcher", "handyman", "orderly"] else "doctor"
 		var hsh: int = absi(hash(seed_key + ":" + role))
 		var variant: int = posmod(p_variant if p_variant >= 0 else hsh, StaffProfiles.PORTRAIT_VARIANTS)
 		portrait_tex = WorldView.StaffFaces.portrait({"portrait": variant}, portrait_role)

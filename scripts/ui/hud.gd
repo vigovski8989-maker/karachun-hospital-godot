@@ -3441,7 +3441,7 @@ func show_vip_report(report: Dictionary) -> void:
 	var top := HBoxContainer.new()
 	top.add_theme_constant_override("separation", 14)
 	var portrait := InboxModal.PolaroidPortrait.new(
-		str(report.get("role", "doctor")),
+		"guest_" + str(report.get("role", "doctor")),   # a guest wears the model of the role, but not its uniform
 		str(report.get("name", "vip")),
 		1.0,
 		int(report.get("variant", 1))

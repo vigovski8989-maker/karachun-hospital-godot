@@ -1,5 +1,6 @@
 # Bake 36 genuinely distinct rigged 3D staff characters (6 roles x 6 variants):
-# combines distinct hand-painted clinic heads, distinct anatomical body builds, and tailored uniform palettes.
+# combines distinct hand-painted clinic heads and distinct anatomical body builds. The uniform is the same for everybody
+# in a role: its colour is painted into the atlases by build_tools/paint_clothes.py (run it and import the project first).
 extends SceneTree
 
 const Faces = preload("res://scripts/view/staff_faces.gd")
@@ -7,52 +8,52 @@ const MeshLods = preload("res://scripts/view/mesh_lods.gd")
 
 const RECIPES := {
 	"doctor": [
-		{"body": "clinic/therapist_reference", "head": "clinic/therapist_reference", "fabric": null, "glasses": true},
-		{"body": "clinic/therapist_reference", "head": "clinic/surgeon_v1", "fabric": Color("#2f5c8f"), "glasses": false},
-		{"body": "clinic/therapist_reference", "head": "clinic/pocketwinter_reference", "fabric": Color("#5c7858"), "glasses": false},
-		{"body": "clinic/therapist_reference", "head": "clinic/chief_v1", "fabric": Color("#823846"), "glasses": false},
-		{"body": "clinic/therapist_reference", "head": "clinic/nurse_reference", "fabric": Color("#2d7a6b"), "glasses": false},
-		{"body": "clinic/therapist_reference", "head": "clinic/hiccupclock_v1", "fabric": Color("#7c3d62"), "glasses": false},
+		{"body": "clinic/therapist_reference", "head": "clinic/therapist_reference", "glasses": true},
+		{"body": "clinic/therapist_reference", "head": "clinic/surgeon_v1", "glasses": false},
+		{"body": "clinic/therapist_reference", "head": "clinic/pocketwinter_reference", "glasses": false},
+		{"body": "clinic/therapist_reference", "head": "clinic/chief_v1", "glasses": false},
+		{"body": "clinic/therapist_reference", "head": "clinic/nurse_reference", "glasses": false},
+		{"body": "clinic/therapist_reference", "head": "clinic/hiccupclock_v1", "glasses": false},
 	],
 	"nurse": [
-		{"body": "clinic/nurse_v1", "head": "clinic/nurse_v1", "fabric": null},
-		{"body": "clinic/nurse_reference", "head": "clinic/nurse_reference", "fabric": Color("#3d8286")},
-		{"body": "clinic/surgeon_v1", "head": "clinic/surgeon_v1", "fabric": Color("#4a7ea4")},
-		{"body": "clinic/nurse_reference", "head": "clinic/hiccupclock_v1", "fabric": Color("#6e729c")},
-		{"body": "clinic/nurse_reference", "head": "clinic/sneezykidney_v1", "fabric": Color("#a8646c")},
-		{"body": "clinic/nurse_v1", "head": "clinic/receptionist_v1", "fabric": Color("#397a68"), "hair_tint": Color("#362a28")},
+		{"body": "clinic/nurse_v1", "head": "clinic/nurse_v1"},
+		{"body": "clinic/nurse_reference", "head": "clinic/nurse_reference"},
+		{"body": "clinic/surgeon_v1", "head": "clinic/surgeon_v1"},
+		{"body": "clinic/nurse_reference", "head": "clinic/hiccupclock_v1"},
+		{"body": "clinic/nurse_reference", "head": "clinic/sneezykidney_v1"},
+		{"body": "clinic/nurse_v1", "head": "clinic/receptionist_v1", "hair_tint": Color("#362a28")},
 	],
 	"receptionist": [
-		{"body": "clinic/receptionist_v1", "head": "clinic/receptionist_v1", "fabric": null},
-		{"body": "clinic/receptionist_v1", "head": "clinic/nurse_reference", "fabric": Color("#7e4668")},
-		{"body": "clinic/receptionist_v1", "head": "clinic/rubberjoint_v1", "fabric": Color("#b56368")},
-		{"body": "clinic/receptionist_v1", "head": "clinic/hiccupclock_v1", "fabric": Color("#647c5c")},
-		{"body": "clinic/handyman_v1", "head": "clinic/pocketwinter_reference", "fabric": Color("#7e3848")},
-		{"body": "clinic/receptionist_v1", "head": "clinic/nurse_v1", "fabric": Color("#a87d3e"), "hair_tint": Color("#5e3f2d")},
+		{"body": "clinic/receptionist_v1", "head": "clinic/receptionist_v1"},
+		{"body": "clinic/receptionist_v1", "head": "clinic/nurse_reference"},
+		{"body": "clinic/receptionist_v1", "head": "clinic/rubberjoint_v1"},
+		{"body": "clinic/receptionist_v1", "head": "clinic/hiccupclock_v1"},
+		{"body": "clinic/handyman_v1", "head": "clinic/pocketwinter_reference"},
+		{"body": "clinic/receptionist_v1", "head": "clinic/nurse_v1", "hair_tint": Color("#5e3f2d")},
 	],
 	"dispatcher": [
-		{"body": "clinic/receptionist_v1", "head": "clinic/nurse_reference", "fabric": Color("#2d4a6e")},
-		{"body": "clinic/receptionist_v1", "head": "clinic/sneezykidney_v1", "fabric": Color("#445678")},
-		{"body": "clinic/handyman_v1", "head": "clinic/lowbattery_v1", "fabric": Color("#2b486e")},
-		{"body": "clinic/receptionist_v1", "head": "clinic/hiccupclock_v1", "fabric": Color("#3d6b82")},
-		{"body": "clinic/handyman_v1", "head": "clinic/echo_v1", "fabric": Color("#2c6270")},
-		{"body": "clinic/receptionist_v1", "head": "clinic/rubberjoint_v1", "fabric": Color("#355c5a")},
+		{"body": "clinic/receptionist_v1", "head": "clinic/nurse_reference"},
+		{"body": "clinic/receptionist_v1", "head": "clinic/sneezykidney_v1"},
+		{"body": "clinic/handyman_v1", "head": "clinic/lowbattery_v1"},
+		{"body": "clinic/receptionist_v1", "head": "clinic/hiccupclock_v1"},
+		{"body": "clinic/handyman_v1", "head": "clinic/echo_v1"},
+		{"body": "clinic/receptionist_v1", "head": "clinic/rubberjoint_v1"},
 	],
 	"handyman": [
-		{"body": "clinic/handyman_v1", "head": "clinic/handyman_v1", "fabric": null},
-		{"body": "clinic/handyman_v1", "head": "clinic/moonboots_v1", "fabric": Color("#78563c")},
-		{"body": "clinic/handyman_v1", "head": "clinic/pocketwinter_reference", "fabric": Color("#586949")},
-		{"body": "clinic/handyman_v1", "head": "clinic/chief_v1", "fabric": Color("#82704b")},
-		{"body": "clinic/handyman_v1", "head": "clinic/echo_v1", "fabric": Color("#444a52")},
-		{"body": "clinic/handyman_v1", "head": "clinic/lowbattery_v1", "fabric": Color("#865842")},
+		{"body": "clinic/handyman_v1", "head": "clinic/handyman_v1"},
+		{"body": "clinic/handyman_v1", "head": "clinic/moonboots_v1"},
+		{"body": "clinic/handyman_v1", "head": "clinic/pocketwinter_reference"},
+		{"body": "clinic/handyman_v1", "head": "clinic/chief_v1"},
+		{"body": "clinic/handyman_v1", "head": "clinic/echo_v1"},
+		{"body": "clinic/handyman_v1", "head": "clinic/lowbattery_v1"},
 	],
 	"orderly": [
-		{"body": "clinic/orderly_v1", "head": "clinic/orderly_v1", "fabric": null},
-		{"body": "clinic/orderly_v1", "head": "clinic/lowbattery_v1", "fabric": Color("#35757d")},
-		{"body": "clinic/orderly_v1", "head": "clinic/pocketwinter_reference", "fabric": Color("#568268")},
-		{"body": "clinic/orderly_v1", "head": "clinic/moonboots_v1", "fabric": Color("#43646e")},
-		{"body": "clinic/orderly_v1", "head": "clinic/echo_v1", "fabric": Color("#366355")},
-		{"body": "clinic/orderly_v1", "head": "clinic/surgeon_v1", "fabric": Color("#3c5d7a")},
+		{"body": "clinic/orderly_v1", "head": "clinic/orderly_v1"},
+		{"body": "clinic/orderly_v1", "head": "clinic/lowbattery_v1"},
+		{"body": "clinic/orderly_v1", "head": "clinic/pocketwinter_reference"},
+		{"body": "clinic/orderly_v1", "head": "clinic/moonboots_v1"},
+		{"body": "clinic/orderly_v1", "head": "clinic/echo_v1"},
+		{"body": "clinic/orderly_v1", "head": "clinic/surgeon_v1"},
 	],
 }
 
@@ -79,16 +80,27 @@ func _get_model_surface(glb_path: String) -> MeshInstance3D:
 		return node as MeshInstance3D
 	return null
 
-func _get_tex_image(mat: StandardMaterial3D) -> Image:
-	if mat == null or mat.albedo_texture == null:
-		return null
-	var p := mat.albedo_texture.resource_path
-	if not _image_cache.has(p):
-		var img := mat.albedo_texture.get_image()
-		if img.is_compressed():
-			img.decompress()
-		_image_cache[p] = img
-	return _image_cache[p]
+# The atlas as it was before the clothes were painted: the one inside the .glb. Skin and hair are told by their colour,
+# and pink or yellow cloth would pass for skin.
+func _original_atlas(glb_path: String) -> Image:
+	if not _image_cache.has(glb_path):
+		var file := FileAccess.open("res://assets/chars/%s.glb" % glb_path, FileAccess.READ)
+		file.seek(12)
+		var json_length := file.get_32()
+		file.seek(20)
+		var doc: Dictionary = JSON.parse_string(file.get_buffer(json_length).get_string_from_utf8())
+		var am := _get_model_surface(glb_path).mesh as ArrayMesh
+		var wanted := am.surface_get_material(_main_surface_idx(am)).resource_name
+		for m in doc.materials:
+			if str(m.get("name", "")) != wanted:
+				continue
+			var texture: Dictionary = doc.textures[int(m.pbrMetallicRoughness.baseColorTexture.index)]
+			var view: Dictionary = doc.bufferViews[int(doc.images[int(texture.source)].bufferView)]
+			file.seek(28 + json_length + int(view.get("byteOffset", 0)))
+			var img := Image.new()
+			img.load_jpg_from_buffer(file.get_buffer(int(view.byteLength)))
+			_image_cache[glb_path] = img
+	return _image_cache[glb_path]
 
 func _sample(img: Image, uv: Vector2) -> Color:
 	return img.get_pixel(
@@ -108,7 +120,7 @@ func _avg_face_skin(glb_path: String) -> Color:
 	var arr := am.surface_get_arrays(main_s)
 	var V: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	var UV: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
-	var img := _get_tex_image(am.surface_get_material(main_s) as StandardMaterial3D)
+	var img := _original_atlas(glb_path)
 	var sum := Color(0, 0, 0, 1)
 	var cnt := 0
 	for i in V.size():
@@ -175,59 +187,6 @@ func _bake() -> void:
 	print("STAFF_FACE_ASSETS_OK")
 	quit(0)
 
-func _fabric_mask(role: String, body_glb: String, p: Vector3, px: Color) -> float:
-	var ax := absf(p.x)
-	if body_glb == "clinic/handyman_v1":
-		if p.y < 0.87 or p.y > 1.595 or ax > 0.255:
-			return 0.0
-		return smoothstep(-0.02, 0.045, px.b - px.r) * (1.0 - smoothstep(0.58, 0.72, px.r))
-	if body_glb == "clinic/surgeon_v1":
-		if p.y < 0.74 or p.y > 1.600 or ax > 0.44:
-			return 0.0
-		var not_white_s := 1.0 - smoothstep(0.62, 0.76, minf(px.r, minf(px.g, px.b)))
-		return smoothstep(0.03, 0.11, maxf(px.g, px.b) - px.r) * not_white_s
-	match role:
-		"doctor":
-			if p.y < 0.86 or p.y > 1.608 or ax > 0.165:
-				return 0.0
-			var not_white := 1.0 - smoothstep(0.55, 0.68, px.r)
-			return smoothstep(0.095, 0.185, px.g - px.r) * not_white
-		"nurse":
-			if p.y < 0.72 or p.y > 1.605:
-				return 0.0
-			var max_x := 0.36 if body_glb == "clinic/nurse_reference" else 0.42
-			if ax > max_x:
-				return 0.0
-			var not_white_n := 1.0 - smoothstep(0.62, 0.76, minf(px.r, minf(px.g, px.b)))
-			return smoothstep(0.022, 0.090, px.g - px.r) * not_white_n
-		"receptionist", "dispatcher":
-			if p.y < 0.88 or p.y > 1.565 or ax > 0.235:
-				return 0.0
-			return smoothstep(0.13, 0.24, px.r - px.b) * smoothstep(0.04, 0.15, px.r - px.g)
-		"handyman":
-			if p.y < 0.87 or p.y > 1.595 or ax > 0.255:
-				return 0.0
-			var cool_vest := smoothstep(-0.02, 0.045, px.b - px.r) * (1.0 - smoothstep(0.58, 0.72, px.r))
-			return cool_vest
-		"orderly":
-			if p.y < 0.75 or p.y > 1.595 or ax > 0.48:
-				return 0.0
-			return smoothstep(0.025, 0.095, px.g - px.r)
-	return 0.0
-
-func _base_fabric_color(role: String, body_glb := "") -> Color:
-	if body_glb == "clinic/handyman_v1":
-		return Color("#606b78")
-	if body_glb == "clinic/surgeon_v1":
-		return Color("#3d7e91")
-	match role:
-		"doctor": return Color("#457a7d")
-		"nurse": return Color("#6f8d84")
-		"receptionist", "dispatcher": return Color("#ba7040")
-		"handyman": return Color("#606b78")
-		"orderly": return Color("#4f745c")
-	return Color.WHITE
-
 func _exposed_body_skin_mask(role: String, body_glb: String, p: Vector3, px: Color) -> float:
 	var sw := _skin_weight(px)
 	if sw <= 0.01:
@@ -247,7 +206,6 @@ func _compose_character(role: String, _variant: int, recipe: Dictionary, bspec: 
 	var body_glb: String = str(recipe["body"])
 	var head_glb: String = str(recipe["head"])
 	var same_head := (body_glb == head_glb)
-	var fabric_col = recipe.get("fabric")
 
 	var body_mi := _get_model_surface(body_glb)
 	var body_am := body_mi.mesh as ArrayMesh
@@ -264,17 +222,6 @@ func _compose_character(role: String, _variant: int, recipe: Dictionary, bspec: 
 		1.0
 	)
 
-	var fab_gain := Color.WHITE
-	if fabric_col is Color:
-		var src_f := _base_fabric_color(role, body_glb).srgb_to_linear()
-		var dst_f := (fabric_col as Color).srgb_to_linear()
-		fab_gain = Color(
-			clampf(dst_f.r / maxf(src_f.r, 0.04), 0.18, 2.40),
-			clampf(dst_f.g / maxf(src_f.g, 0.04), 0.18, 2.40),
-			clampf(dst_f.b / maxf(src_f.b, 0.04), 0.18, 2.40),
-			1.0
-		)
-
 	var result := ArrayMesh.new()
 	var body_head_bi := _find_bind(body_skin, "Head")
 	var body_neck_bi := _find_bind(body_skin, "neck_01")
@@ -284,15 +231,11 @@ func _compose_character(role: String, _variant: int, recipe: Dictionary, bspec: 
 			continue
 		var is_main := (s == body_main_s)
 		var cut_head := (not same_head) and is_main
-		var use_vest_tex := is_main and (body_glb == "clinic/receptionist_v1") and (fabric_col is Color)
-		var recolor := is_main and ((not same_head) or ((fabric_col is Color) and not use_vest_tex))
 		_append_filtered_surface(
 			result, body_am, s, body_to_target, bspec,
 			cut_head, false, false,
 			body_head_bi, body_neck_bi,
-			role, body_glb, recolor, same_head, skin_gain,
-			Color.WHITE if use_vest_tex else fab_gain,
-			fab_gain if use_vest_tex else null
+			role, body_glb, cut_head, same_head, skin_gain
 		)
 
 	if not same_head or recipe.has("hair_tint"):
@@ -313,23 +256,22 @@ func _compose_character(role: String, _variant: int, recipe: Dictionary, bspec: 
 			result, head_am, head_main_s, head_to_target, bspec,
 			false, true, allow_low_hair,
 			h_head_bi, h_neck_bi,
-			role, head_glb, h_tint is Color, true, Color.WHITE, Color.WHITE, null, h_tint
+			role, head_glb, h_tint is Color, true, Color.WHITE, h_tint
 		)
 	elif recipe.has("hair_tint"):
 		# Apply subtle hair tint on last surface if same_head (e.g. dispatcher-4)
 		var h_col: Color = recipe["hair_tint"]
 		var main_idx := result.get_surface_count() - 1
-		_tint_hair_on_surface(result, main_idx, h_col)
+		_tint_hair_on_surface(result, main_idx, h_col, _original_atlas(body_glb))
 
 	return result
 
-func _tint_hair_on_surface(mesh: ArrayMesh, surf_idx: int, target_hair: Color) -> void:
+func _tint_hair_on_surface(mesh: ArrayMesh, surf_idx: int, target_hair: Color, img: Image) -> void:
 	var arr := mesh.surface_get_arrays(surf_idx)
 	var V: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 	var UV: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV]
 	var C = arr[Mesh.ARRAY_COLOR]
 	var mat := mesh.surface_get_material(surf_idx) as StandardMaterial3D
-	var img := _get_tex_image(mat)
 	if img == null or UV.size() != V.size():
 		return
 	var cols: PackedColorArray
@@ -361,55 +303,6 @@ func _tint_hair_on_surface(mesh: ArrayMesh, surf_idx: int, target_hair: Color) -
 	mesh.add_surface_from_arrays(prim, arr, [], {}, flags)
 	mesh.surface_set_material(mesh.get_surface_count() - 1, mat)
 
-func _make_vest_texture(src_img: Image, V: PackedVector3Array, UV: PackedVector2Array, indices: PackedInt32Array, v_gain: Color) -> ImageTexture:
-	var w := 512
-	var h := 512
-	var work := src_img.duplicate() as Image
-	work.convert(Image.FORMAT_RGB8)
-	work.resize(w, h, Image.INTERPOLATE_BILINEAR)
-	# Build UV region mask from torso triangles so hand/arm skin UVs are never touched
-	var uv_mask := PackedByteArray()
-	uv_mask.resize(w * h)
-	var tc: int = indices.size() / 3
-	for ti in tc:
-		var i0 := indices[ti * 3]
-		var i1 := indices[ti * 3 + 1]
-		var i2 := indices[ti * 3 + 2]
-		var c := (V[i0] + V[i1] + V[i2]) / 3.0
-		if c.y < 0.86 or c.y > 1.560 or absf(c.x) > 0.245:
-			continue
-		# Exclude V-neck throat skin & white collar opening while keeping lower V-tip of vest
-		if c.y > 1.468 and absf(c.x) < 0.048 and c.z > -0.01:
-			continue
-		var uv0 := UV[i0]; var uv1 := UV[i1]; var uv2 := UV[i2]
-		var min_x := maxi(0, floori(minf(uv0.x, minf(uv1.x, uv2.x)) * w) - 3)
-		var max_x := mini(w - 1, ceili(maxf(uv0.x, maxf(uv1.x, uv2.x)) * w) + 3)
-		var min_y := maxi(0, floori(minf(uv0.y, minf(uv1.y, uv2.y)) * h) - 3)
-		var max_y := mini(h - 1, ceili(maxf(uv0.y, maxf(uv1.y, uv2.y)) * h) + 3)
-		for py in range(min_y, max_y + 1):
-			var row_off := py * w
-			for px_x in range(min_x, max_x + 1):
-				uv_mask[row_off + px_x] = 1
-
-	for py in h:
-		var row_off := py * w
-		for px_x in w:
-			if uv_mask[row_off + px_x] == 0:
-				continue
-			var col := work.get_pixel(px_x, py)
-			var vm := smoothstep(0.13, 0.23, col.r - col.b) * smoothstep(0.04, 0.14, col.r - col.g) * (1.0 - smoothstep(0.50, 0.64, col.b))
-			if vm > 0.005:
-				var lin := col.srgb_to_linear()
-				var tinted := Color(
-					clampf(lin.r * lerpf(1.0, v_gain.r, vm), 0.0, 1.0),
-					clampf(lin.g * lerpf(1.0, v_gain.g, vm), 0.0, 1.0),
-					clampf(lin.b * lerpf(1.0, v_gain.b, vm), 0.0, 1.0),
-					1.0
-				).linear_to_srgb()
-				work.set_pixel(px_x, py, tinted)
-	work.generate_mipmaps()
-	return ImageTexture.create_from_image(work)
-
 func _append_filtered_surface(
 	dst: ArrayMesh,
 	src: ArrayMesh,
@@ -426,8 +319,6 @@ func _append_filtered_surface(
 	apply_recolor: bool,
 	same_head: bool,
 	skin_gain: Color,
-	fab_gain: Color,
-	vest_tex_gain = null,
 	donor_hair_tint = null
 ) -> void:
 	var arr := src.surface_get_arrays(s)
@@ -445,7 +336,7 @@ func _append_filtered_surface(
 	var per: int = (B.size() / V.size()) if has_bw else 0
 
 	var orig_mat := src.surface_get_material(s) as StandardMaterial3D
-	var img := _get_tex_image(orig_mat) if has_uv else null
+	var img := _original_atlas(glb_id) if has_uv and orig_mat != null and orig_mat.albedo_texture != null else null
 
 	# Precompute per-vertex head & neck weights
 	var v_wh := PackedFloat32Array()
@@ -601,14 +492,10 @@ func _append_filtered_surface(
 							1.0
 						)
 						g_col = g_col.lerp(h_gain, hm)
-				else:
-					var fm := _fabric_mask(role, glb_id, p, px_i)
-					if fm > 0.001:
-						g_col = g_col.lerp(fab_gain, fm)
-					if not same_head:
-						var sm := _exposed_body_skin_mask(role, glb_id, p, px_i)
-						if sm > 0.001:
-							g_col = g_col.lerp(skin_gain, sm)
+				elif not same_head:
+					var sm := _exposed_body_skin_mask(role, glb_id, p, px_i)
+					if sm > 0.001:
+						g_col = g_col.lerp(skin_gain, sm)
 				peak_r = maxf(peak_r, g_col.r)
 				peak_g = maxf(peak_g, g_col.g)
 				peak_b = maxf(peak_b, g_col.b)
@@ -630,13 +517,14 @@ func _append_filtered_surface(
 		new_arr[Mesh.ARRAY_WEIGHTS] = out_w
 	new_arr[Mesh.ARRAY_INDEX] = out_idx
 
-	var base_cream := Color("#f3e8d6")
+	# the doctor's atlas already has the cream in it: that leaves the coat white
+	var base_tint := Color.WHITE if role == "doctor" and not keep_only_donor_head else Color("#f3e8d6")
 	var out_mat: StandardMaterial3D = orig_mat.duplicate() if orig_mat != null else StandardMaterial3D.new()
 	out_mat.metallic = 0.0
 	out_mat.roughness = maxf(out_mat.roughness, 0.78)
 	out_mat.metallic_specular = 0.18
-	if vest_tex_gain is Color and img != null and has_uv:
-		out_mat.albedo_texture = _make_vest_texture(img, V, UV as PackedVector2Array, src_indices, vest_tex_gain as Color)
+	if img != null and not keep_only_donor_head and Faces.CLOTHES.has("%s:%s" % [role, glb_id]):
+		out_mat.albedo_texture = load(Faces.CLOTHES["%s:%s" % [role, glb_id]])
 
 	if apply_recolor and not gains.is_empty():
 		var out_c := PackedColorArray()
@@ -651,13 +539,13 @@ func _append_filtered_surface(
 			)
 		new_arr[Mesh.ARRAY_COLOR] = out_c
 		out_mat.vertex_color_use_as_albedo = true
-		var lin_cream := base_cream.srgb_to_linear()
-		var scaled_albedo := Color(lin_cream.r * peak_r, lin_cream.g * peak_g, lin_cream.b * peak_b, 1.0).linear_to_srgb()
+		var lin_tint := base_tint.srgb_to_linear()
+		var scaled_albedo := Color(lin_tint.r * peak_r, lin_tint.g * peak_g, lin_tint.b * peak_b, 1.0).linear_to_srgb()
 		out_mat.albedo_color = scaled_albedo
 	else:
 		out_mat.vertex_color_use_as_albedo = false
 		if img != null:
-			out_mat.albedo_color = base_cream
+			out_mat.albedo_color = base_tint
 
 	var surf_idx := dst.get_surface_count()
 	var flags := src.surface_get_format(s) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS

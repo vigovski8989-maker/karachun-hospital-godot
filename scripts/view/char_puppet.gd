@@ -208,8 +208,17 @@ func setup(glb: String, tint = null, scale_k := 1.0) -> void:
 	play("Idle_Loop")
 
 static var _nurse_sh_mat: StandardMaterial3D
+const DUTY_TROUSERS := {"chief": Color("#3b4658"), "surgeon": Color("#3d8f82")}   # to go with the coats
 func set_duty_uniform(role: String) -> void:
 	if footing == null: return
+	var trousers := model.find_child("TherapistTrousers", true, false) as MeshInstance3D
+	if trousers != null:
+		var cloth: StandardMaterial3D = trousers.get_active_material(0)
+		if not _duty_coat.has("trousers"):
+			_duty_coat["trousers"] = cloth.albedo_color
+			cloth = cloth.duplicate()
+			trousers.set_surface_override_material(0, cloth)
+		cloth.albedo_color = DUTY_TROUSERS.get(role, _duty_coat["trousers"])
 	for suffix in ["upper", "coat"]:
 		var mesh_name := "TherapistReferenceSurface" if suffix == "upper" else "TherapistCoatPanels"
 		var piece := model.find_child(mesh_name, true, false) as MeshInstance3D

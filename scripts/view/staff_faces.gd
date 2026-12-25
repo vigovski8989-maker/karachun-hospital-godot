@@ -24,6 +24,16 @@ const MODEL_BY_FILE := {
 	"clinic/orderly_v1": "OrderlyReferenceSurface",
 }
 
+# Colours of the uniforms are painted into the atlases by build_tools/paint_clothes.py, one colour per role.
+# A role that wears a model of another role has a picture of its own; the bake puts it on.
+const CLOTHES := {
+	"receptionist:clinic/handyman_v1": MESH_DIR + "receptionist_handyman.jpg",
+	"dispatcher:clinic/handyman_v1": MESH_DIR + "dispatcher_handyman.jpg",
+	"dispatcher:clinic/receptionist_v1": MESH_DIR + "dispatcher_receptionist.jpg",
+}
+const DOCTOR_TROUSERS := Color("#2aa79c")
+const GUEST_TROUSERS := Color("#23252f")
+
 static func model_for(role: String, variant: int) -> String:
 	var v_idx := posmod(variant, StaffProfiles.PORTRAIT_VARIANTS)
 	if role == "nurse" and v_idx == 2:
@@ -42,12 +52,12 @@ static func surface_for(role: String, variant: int) -> String:
 # includes female doctors (doctor 4, 5), male nurse / медбрат (nurse 2), male receptionist (4), and male dispatchers (2, 4).
 const BUILDS := {
 	"doctor": [
-		{"height": 0.99, "shoulder": 0.97, "chest": 0.97, "waist": 0.95, "belly": 0.000, "hip": 0.96, "leg": 0.96, "trouser": Color("#6c727c")},
-		{"height": 1.05, "shoulder": 1.15, "chest": 1.13, "waist": 0.95, "belly": 0.000, "hip": 0.98, "leg": 1.04, "trouser": Color("#3f4d63")},
-		{"height": 1.07, "shoulder": 0.87, "chest": 0.87, "waist": 0.85, "belly": 0.000, "hip": 0.88, "leg": 0.88, "trouser": Color("#5e5850")},
-		{"height": 0.93, "shoulder": 1.06, "chest": 1.13, "waist": 1.24, "belly": 0.098, "hip": 1.16, "leg": 1.09, "trouser": Color("#4d4a4e")},
-		{"height": 0.95, "shoulder": 0.86, "chest": 0.96, "waist": 0.83, "belly": 0.000, "hip": 1.03, "leg": 0.91, "trouser": Color("#464f5a")},
-		{"height": 0.92, "shoulder": 0.87, "chest": 0.94, "waist": 0.85, "belly": 0.000, "hip": 1.02, "leg": 0.92, "trouser": Color("#4b4654")},
+		{"height": 0.99, "shoulder": 0.97, "chest": 0.97, "waist": 0.95, "belly": 0.000, "hip": 0.96, "leg": 0.96},
+		{"height": 1.05, "shoulder": 1.15, "chest": 1.13, "waist": 0.95, "belly": 0.000, "hip": 0.98, "leg": 1.04},
+		{"height": 1.07, "shoulder": 0.87, "chest": 0.87, "waist": 0.85, "belly": 0.000, "hip": 0.88, "leg": 0.88},
+		{"height": 0.93, "shoulder": 1.06, "chest": 1.13, "waist": 1.24, "belly": 0.098, "hip": 1.16, "leg": 1.09},
+		{"height": 0.95, "shoulder": 0.86, "chest": 0.96, "waist": 0.83, "belly": 0.000, "hip": 1.03, "leg": 0.91},
+		{"height": 0.92, "shoulder": 0.87, "chest": 0.94, "waist": 0.85, "belly": 0.000, "hip": 1.02, "leg": 0.92},
 	],
 	"nurse": [
 		{"height": 0.95, "shoulder": 0.98, "chest": 0.98, "waist": 0.96, "belly": 0.000, "hip": 0.99, "leg": 0.98},
@@ -207,6 +217,28 @@ static func apply(actor: CharPuppet, role: String, variant: int) -> void:
 	if role == "dispatcher":
 		_headset(actor, v_idx)
 
+# Guests of honour wear the models of the staff: dark suits keep them from passing for a doctor or a receptionist.
+static func dress_guest(actor: CharPuppet, role: String, variant: int) -> void:
+	if role == "doctor":
+		_recloth(actor, "TherapistReferenceSurface", {"albedo_texture": load(MESH_DIR + "guest_doctor.jpg")})
+		_recloth(actor, "TherapistCoatPanels", {"albedo_texture": load(MESH_DIR + "guest_doctor_coat.png")})
+		_recloth(actor, "TherapistTrousers", {"albedo_color": GUEST_TROUSERS})
+		return
+	var body := model_for(role, variant).get_file().trim_suffix("_v1")
+	_recloth(actor, surface_for(role, variant), {"albedo_texture": load(MESH_DIR + "guest_%s_%s.jpg" % [role, body])})
+
+static func _recloth(actor: CharPuppet, surface: String, look: Dictionary) -> void:
+	var piece := actor.model.find_child(surface, true, false) as MeshInstance3D
+	if piece == null: return
+	for i in piece.mesh.get_surface_count():
+		var material := piece.get_active_material(i) as StandardMaterial3D
+		# the body comes before the grafted head; the soles have no picture
+		if material == null or look.has("albedo_texture") and material.albedo_texture == null: continue
+		material = material.duplicate()
+		for property in look: material.set(property, look[property])
+		piece.set_surface_override_material(i, material)
+		return
+
 static func _apply_doctor_aux_build(actor: CharPuppet, v_idx: int, bspec: Dictionary) -> void:
 	for aux_name in ["TherapistCoatPanels", "TherapistTrousers", "TherapistStethoscope"]:
 		var mi := actor.model.find_child(aux_name, true, false) as MeshInstance3D
@@ -222,11 +254,11 @@ static func _apply_doctor_aux_build(actor: CharPuppet, v_idx: int, bspec: Dictio
 		for si in orig_overrides.size():
 			if orig_overrides[si] != null:
 				mi.set_surface_override_material(si, orig_overrides[si])
-		if aux_name == "TherapistTrousers" and bspec.has("trouser"):
+		if aux_name == "TherapistTrousers":
 			var tmat := mi.get_active_material(0) as StandardMaterial3D
 			if tmat != null:
 				var dt: StandardMaterial3D = tmat.duplicate()
-				dt.albedo_color = bspec["trouser"]
+				dt.albedo_color = DOCTOR_TROUSERS
 				dt.vertex_color_use_as_albedo = false
 				mi.set_surface_override_material(0, dt)
 

@@ -66,6 +66,22 @@ func _run() -> void:
 				"%s-%d instantiates matching skinned mesh on %s" % [role2, v2, surf_nm])
 			st_pup.free()
 
+	# One uniform per role: the same picture for everybody who has the same body, never one of another role
+	var worn := {}
+	for role3 in Faces.MODELS:
+		for v3 in StaffProfiles.PORTRAIT_VARIANTS:
+			var one := game.view._make_puppet({"id": 970 + v3, "type": role3, "portrait": v3, "state": "idle", "name": "x"}, true)
+			var picture := _uniform(one, Faces.surface_for(role3, v3))
+			check(picture != "" and worn.get_or_add(picture, role3) == role3, "%s %d wears the uniform of the role: %s" % [role3, v3, picture])
+			one.free()
+	for persona in VipVisits.PERSONAS.values():
+		for person in persona.people:
+			var guest := game.view._make_puppet({"id": 980, "dis": "echo", "vip": true, "vip_look_role": persona.role, "vip_look_variant": person[1], "state": "vip", "name": person[0]}, false)
+			var suit := _uniform(guest, Faces.surface_for(persona.role, person[1]))
+			check(suit.begins_with("guest_") and not worn.has(suit), "%s is not dressed like the staff: %s" % [person[0], suit])
+			guest.free()
+			check(Faces.portrait({"portrait": person[1]}, "guest_" + persona.role) != null, "%s has a portrait for the report" % person[0])
+
 	var doctor: Dictionary = sim.hire("doctor", 0)
 	doctor.portrait = 1
 	var physician := game.view._make_puppet(doctor, true)
@@ -81,3 +97,10 @@ func _run() -> void:
 	await process_frame
 	print("STAFF_FACES_CHECK: ", "OK" if failures == 0 else failures)
 	quit(failures)
+
+func _uniform(actor: CharPuppet, surface: String) -> String:
+	var body := actor.model.find_child(surface, true, false) as MeshInstance3D
+	for i in body.mesh.get_surface_count():
+		var material := body.get_active_material(i) as StandardMaterial3D
+		if material != null and material.albedo_texture != null: return material.albedo_texture.resource_path.get_file()
+	return ""
