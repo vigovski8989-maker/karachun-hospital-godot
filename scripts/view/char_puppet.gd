@@ -538,6 +538,19 @@ func attach_prop(name: String, node: Node3D, bone := "Head", offset := Vector3.Z
 	ba.add_child(node)
 	props[name] = ba
 
+# A hat for the heads of assets/chars/clinic: eyes at .15 of the bone, top of the head at .26, tall hair up to .33.
+# The brim lies on the forehead, a little higher in front; heads are longer than wide, so is the hat.
+# check_staff_faces tries it on every head: place, tilt; big hair at the back has a seat of its own.
+const HAT_SEAT := [Vector3(0, .21, .018), -.12]
+const HAT_SEATS := {
+	"receiptfall_v1": [Vector3(0, .225, -.03), 0.0],
+	"thoughtknot_v1": [Vector3(0, .215, .02), 0.0],
+}
+func wear_hat(name: String, hat: Node3D) -> void:
+	var seat: Array = HAT_SEATS.get(model.scene_file_path.get_file().get_basename(), HAT_SEAT)
+	for part: Node3D in hat.get_children(): part.scale.z = 1.16
+	attach_prop(name, hat, "Head", seat[0], Vector3(seat[1], 0, 0))
+
 func add_uniform_detail(style: String, color: Color) -> void:
 	var bone := "pelvis" if style in ["handyman", "satchel"] else "spine_02"
 	var bi := skel.find_bone(bone) if skel else -1

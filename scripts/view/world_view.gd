@@ -930,7 +930,11 @@ func _make_puppet_into(e: Dictionary, staff: bool, target_parent: Node) -> CharP
 	if staff and e.type in ["orderly", "handyman"] and glb == "orderly":
 		p.add_uniform_detail(e.type, Color("#39896a") if e.type == "orderly" else Color("#8a5f35"))
 	if is_vip and OS.get_environment("LOOK_GLB").is_empty():
-		p.attach_prop("vip_hat", _hat(), "Head", Vector3(0, 0.165, 0))
+		var top_hat := Node3D.new()
+		var felt := Geo.mat(Color(0.12, 0.12, 0.14), 0.7)
+		Geo.cyl(top_hat, 0.18, 0.18, 0.012, felt, Vector3.ZERO, 28)
+		Geo.cyl(top_hat, 0.126, 0.126, 0.14, felt, Vector3(0, 0.075, 0), 28)   # tall hair goes inside
+		p.wear_hat("vip_hat", top_hat)
 	if e.get("postman"): p.add_uniform_detail("satchel", Color("#93633a"))
 	return p
 

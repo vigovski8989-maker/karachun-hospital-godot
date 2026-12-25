@@ -79,8 +79,19 @@ func _run() -> void:
 			var guest := game.view._make_puppet({"id": 980, "dis": "echo", "vip": true, "vip_look_role": persona.role, "vip_look_variant": person[1], "state": "vip", "name": person[0]}, false)
 			var suit := _uniform(guest, Faces.surface_for(persona.role, person[1]))
 			check(suit.begins_with("guest_") and not worn.has(suit), "%s is not dressed like the staff: %s" % [person[0], suit])
+			_check_hat(guest, "vip_hat", person[0])
 			guest.free()
 			check(Faces.portrait({"portrait": person[1]}, "guest_" + persona.role) != null, "%s has a portrait for the report" % person[0])
+
+	var plain := game.view._make_puppet({"id": 981, "dis": "echo", "vip": true, "state": "vip", "name": "x"}, false)
+	_check_hat(plain, "vip_hat", "a guest without a role")
+	plain.free()
+	# the straw hat of a disease goes to people with any face
+	for sex in ["f", "m"]:
+		for look in (game.view.CLINIC_PATIENT_POOL_F if sex == "f" else game.view.CLINIC_PATIENT_POOL_M).size():
+			var traveller := game.view._make_puppet({"id": 982, "look_id": look, "sex": sex, "dis": "wanderliver", "state": "idle", "name": "x"}, false)
+			_check_hat(traveller, "c_hat", "%s in a straw hat" % traveller.model.scene_file_path.get_file())
+			traveller.free()
 
 	var doctor: Dictionary = sim.hire("doctor", 0)
 	doctor.portrait = 1
@@ -97,6 +108,44 @@ func _run() -> void:
 	await process_frame
 	print("STAFF_FACES_CHECK: ", "OK" if failures == 0 else failures)
 	quit(failures)
+
+# The brim is above the eyes, and what is above the brim is inside the hat.
+func _check_hat(actor: CharPuppet, prop: String, who: String) -> void:
+	check(actor.props.has(prop), "%s has a hat" % who)
+	if not actor.props.has(prop): return
+	var hat: Node3D = actor.props[prop].get_child(0)
+	check((hat.transform * Vector3(0, 0, .15)).y > .185, "%s: the brim is above the eyes" % who)
+	var crown := Vector2.ZERO
+	var top := 0.0
+	for part: MeshInstance3D in hat.find_children("*", "MeshInstance3D", true, false):
+		for v in part.mesh.get_faces():
+			v = part.transform * v
+			if v.y > .03: crown = crown.max(Vector2(absf(v.x), absf(v.z)))
+			top = maxf(top, v.y)
+	var out := 0
+	var seen := 0
+	for body: MeshInstance3D in actor.model.find_children("*", "MeshInstance3D", true, false):
+		if body.skin == null: continue
+		var bind := -1
+		for b in body.skin.get_bind_count():
+			var bone := body.skin.get_bind_bone(b)
+			if (bone if bone >= 0 else actor.skel.find_bone(body.skin.get_bind_name(b))) == actor.head_idx: bind = b
+		if bind < 0: continue
+		var to_hat := hat.transform.affine_inverse() * body.skin.get_bind_pose(bind)
+		for s in body.mesh.get_surface_count():
+			var arrays := body.mesh.surface_get_arrays(s)
+			var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var bones: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
+			var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+			var per := bones.size() / points.size()
+			for i in points.size():
+				for k in per:
+					if bones[i * per + k] != bind or weights[i * per + k] <= .5: continue
+					seen += 1
+					var v := to_hat * points[i]
+					if v.y > top or v.y > .007 and (Vector2(v.x, v.z) / crown).length() > 1.0: out += 1
+					break
+	check(seen > 1000 and out == 0, "%s: nothing sticks out of the hat (%d of %d points)" % [who, out, seen])
 
 func _uniform(actor: CharPuppet, surface: String) -> String:
 	var body := actor.model.find_child(surface, true, false) as MeshInstance3D

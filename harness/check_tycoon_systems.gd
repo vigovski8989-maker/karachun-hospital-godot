@@ -692,6 +692,13 @@ func _test_priority4_features() -> void:
 	hud.show_vip_report(rep)
 	check(hud.modal_bg != null and hud.modal_bg.visible and hud.modal_vb.get_child_count() >= 3,
 		"HUD show_vip_report opens Polaroid modal with notes")
+	for persona in VipVisits.PERSONAS.values():
+		for person in persona.people:
+			var card := rep.duplicate(true)
+			card.merge({"title": persona.title, "name": person[0], "role": persona.role, "variant": person[1], "score": 100, "day": 360, "bonus": 1500, "pr_days": 3}, true)
+			hud.show_vip_report(card)
+			# a phone is 540 wide; at the interface scale of 110 % that leaves 433 between the margins
+			check(hud.modal_vb.get_combined_minimum_size().x <= 433.0, "the report of %s fits a phone: %d" % [person[0], hud.modal_vb.get_combined_minimum_size().x])
 	hud.close_modal()
 	check(not SaveStore.decode(sim.save_json(), sim.D).is_empty(), "SaveStore round-trip valid with last_vip_report")
 

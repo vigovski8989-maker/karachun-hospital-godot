@@ -3450,10 +3450,14 @@ func show_vip_report(report: Dictionary) -> void:
 	var info := VBoxContainer.new()
 	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info.add_theme_constant_override("separation", 6)
-	info.add_child(UIKit.label("%s · %s" % [str(report.get("title", "VIP")), str(report.get("name", ""))], 24, UIKit.TEXT, true))
+	var who := UIKit.label("%s · %s" % [str(report.get("title", "VIP")), str(report.get("name", ""))], 24, UIKit.TEXT, true)
+	who.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART   # without it the longest line sets the width of the window
+	info.add_child(who)
 	var sc: int = int(report.get("score", 0))
 	var sc_col: Color = UIKit.ACCENT if sc >= 70 else (UIKit.DANGER if sc < 50 else UIKit.TEXT)
-	info.add_child(UIKit.label("Итоговая оценка: %d / 100  (день %d)" % [sc, int(report.get("day", 1))], 22, sc_col, true))
+	var mark := UIKit.label("Итоговая оценка: %d / 100  (день %d)" % [sc, int(report.get("day", 1))], 22, sc_col, true)
+	mark.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	info.add_child(mark)
 	var quote_lbl := UIKit.label("«%s»" % str(report.get("quote", "")), 16, UIKit.MUTED)
 	quote_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info.add_child(quote_lbl)
