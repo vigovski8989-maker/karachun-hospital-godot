@@ -47,6 +47,8 @@ var _lamp_budget := 0
 var _lamp_focus := Vector3.INF
 var _lamp_zoom := 0.0
 var ambulance_view: Node3D
+const Bedside = preload("res://scripts/view/bedside.gd")
+var bedside := Bedside.new()
 var street_life: Node3D
 var patient_marker: MeshInstance3D
 var door_marker: MeshInstance3D
@@ -86,6 +88,7 @@ func _ready() -> void:
 	fixtures_root = Node3D.new(); fixtures_root.name = "Fixtures"; dyn_root.add_child(fixtures_root)
 	chars_root = Node3D.new(); chars_root.name = "Chars"; add_child(chars_root)
 	ambulance_view = AmbulanceView.new()
+	bedside.view = self
 	add_child(ambulance_view)
 	street_life = StreetLifeView.new()
 	add_child(street_life)
@@ -181,6 +184,8 @@ func sync(gdt: float) -> void:
 	_sync_interior_lamps()
 	_sync_doors(gdt)
 	_sync_dirty_wc(gdt)
+	ambulance_view.move(sim, gdt, self)
+	bedside.sync(sim, gdt)
 	_sync_chars(gdt)
 	_sync_ground_blobs()
 	_sync_litter(gdt)
@@ -191,7 +196,7 @@ func sync(gdt: float) -> void:
 	_sync_tryst_scene(gdt)
 	_tick_projectiles(maxf(gdt, 0.016))
 	ambulance_view.sync(sim, gdt, self)
-	if street_life: street_life.sync(sim, gdt)
+	if street_life: street_life.sync(sim, gdt, ambulance_view.van_x())
 	_sync_markers()
 	if gdt > 0.0: _anim_rooms(gdt)
 	_tick_emotes(gdt)
@@ -268,6 +273,7 @@ func reset_level() -> void:
 	puppets.clear()
 	_queue_prewarm()
 	if ambulance_view: ambulance_view.clear_stretchers()
+	bedside.clear()
 	for em in emotes:
 		if is_instance_valid(em.n): em.n.queue_free()
 	emotes.clear()
@@ -468,7 +474,9 @@ func item_at_tile(x: int, y: int):
 	return _tiles.get(y * 10000 + x)
 
 func rebuild(structure_changed: bool) -> void:
-	if wb == null: wb = WorldBuild.new()
+	if wb == null:
+		wb = WorldBuild.new()
+		WorldBuild.drawn.clear()
 	wb.cam_quarter = int(cam.quarter) if cam != null and "quarter" in cam else 0
 	wb.build(sim, geometry_root, fixtures_root)
 	_stage.clear()
@@ -531,6 +539,73 @@ func _lab_stool(r) -> void:
 	var bs = CylinderMesh.new(); bs.top_radius = .17; bs.bottom_radius = .2; bs.height = .03; bs.radial_segments = 16
 	Geo.mi(n, bs, mt, Vector3(0, .015, 0), 0.0)
 	dyn_root.add_child(n)
+	# a pad for the arm at the edge of the counter, and beside it the rack for the tubes with blood
+	var right := Vector3(-f.z, 0, f.x) * CharPuppet.lab_side(self, sp)
+	var P: Vector3 = c + f * .14
+	var table := Node3D.new()
+	table.position = P + f * .435 + right * .145
+	table.rotation.y = yw
+	dyn_root.add_child(table)
+	Geo.box(table, Vector3(.17, .055, .53), Geo.mat(Color("#3b6f95"), .7), Vector3(0, .922, 0), .024)
+	Geo.box(table, Vector3(.05, .05, .40), mt, Vector3(0, .875, .10), .01)
+	var rack := Node3D.new()
+	rack.position = P + f * .87 + right * .47 + Vector3(0, .925, 0)
+	rack.rotation.y = yw
+	dyn_root.add_child(rack)
+	var wood := Geo.mat(Color("#e9e3d2"), .6)
+	Geo.box(rack, Vector3(.24, .012, .06), wood, Vector3(0, .008, 0), .003)
+	Geo.box(rack, Vector3(.24, .010, .06), wood, Vector3(0, .055, 0), .003)
+	for x in [-.115, .115]: Geo.box(rack, Vector3(.012, .062, .06), wood, Vector3(x, .031, 0), .003)
+	var tubes: Array[Node3D] = []
+	for i in 4:
+		var one := CharPuppet.blood_tube()
+		one.position = Vector3(-.075 + i * .05, .014, 0)
+		rack.add_child(one)
+		one.visible = i < 1
+		tubes.append(one)
+	_racks[r.id] = {"node": rack, "tubes": tubes, "last": null}
+
+var _racks := {}            # lab id -> the rack on its counter, its tubes and whose blood was put there last
+# where the next tube goes, INF if there is no rack
+func rack_slot(id) -> Vector3:
+	var rack = _racks.get(id)
+	if rack == null or not is_instance_valid(rack.node): return Vector3.INF
+	for one: Node3D in rack.tubes:
+		if not one.visible: return one.global_position
+	for one: Node3D in rack.tubes: one.visible = false     # full: they went to the analyser
+	return rack.tubes[0].global_position
+
+func rack_put(id, who) -> void:
+	var rack = _racks.get(id)
+	if rack == null or not is_instance_valid(rack.node) or rack.last == who: return
+	rack.last = who
+	for one: Node3D in rack.tubes:
+		if one.visible: continue
+		one.visible = true
+		return
+
+# The line of light of a scanner lies on whoever goes under it: a decal at the mouth of the ring, on while it scans.
+var _scan_lines := {}
+func scan_line(piv: Node3D, k: float) -> void:
+	var line: Decal = _scan_lines.get(piv)
+	if line == null:
+		var stripe := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+		for y in 64:
+			var off := absf(y - 31.5) / 32.0
+			var core := smoothstep(.34, .12, off)
+			var c := Color(.02, .55, .50).lerp(Color(.75, 1, .97), core)
+			c.a = maxf(core, .55 * smoothstep(1.0, .2, off))
+			for x in 64: stripe.set_pixel(x, y, c)
+		stripe.generate_mipmaps()
+		line = Decal.new()
+		line.texture_albedo = ImageTexture.create_from_image(stripe)
+		line.texture_emission = line.texture_albedo
+		line.size = Vector3(.62, .62, .07)
+		line.position = Vector3(0, .90, -.36)
+		line.upper_fade = .02; line.lower_fade = .02
+		piv.add_child(line)
+		_scan_lines[piv] = line
+	line.set_meta("k", k)
 
 func _sync_doors(_gdt: float) -> void:
 	if wb == null: return
@@ -1200,6 +1275,10 @@ func _separate(gdt: float) -> void:
 		if tgt.is_zero_approx() and p.sep_off.is_zero_approx() and p.previous_visual_position.is_equal_approx(base):
 			continue
 		tgt = _free_push(base, tgt.limit_length(.50))
+		if not tgt.is_zero_approx() and p.vel.length_squared() > .1:     # half a step on there may be a corner of a counter
+			var soon: Vector3 = base + Vector3(p.vel.x, 0, p.vel.z).normalized() * .55
+			var room = sim.roomAt(floori(base.x), floori(base.z))
+			if not _shut(soon.x, soon.z, Vector2.ZERO, room): tgt = _body_clear(soon, tgt, room)
 		var offset: Vector3 = p.sep_off.move_toward(tgt, max_shift)
 		var final_pos: Vector3 = base + _free_push(base, offset)
 		if p.cue_vs == null:
@@ -1219,8 +1298,8 @@ func _separate(gdt: float) -> void:
 	if _dbg_ov: _overlap_stat(arr)
 
 # a stretcher on the move: those beside it and just ahead of it step aside, across its way
-const BED_FRONT := 1.35      # m from the middle of the stretcher (AmbulanceView._stretcher)
-const BED_BACK := -1.4       # and past the man who pushes it
+const BED_FRONT := 1.10      # m from the middle of the stretcher (AmbulanceView._stretcher)
+const BED_BACK := -1.65      # and past the man who pushes it
 const BED_CLEAR := .62       # half its width and half a person
 const BED_LOOK := 1.6        # m ahead of its front
 func _clear_way(ride: Dictionary, arr: Array, fixed: Array[bool], push: Dictionary) -> void:
@@ -1290,11 +1369,28 @@ func _free_push(pos: Vector3, off: Vector3) -> Vector3:
 	for o in [off, Vector3(off.x, 0, 0), Vector3(0, 0, off.z), off * 0.5]:
 		var q = pos + o
 		var tx = int(floor(q.x)); var tz = int(floor(q.z))
-		if tx == int(floor(pos.x)) and tz == int(floor(pos.z)): return o
+		if tx == int(floor(pos.x)) and tz == int(floor(pos.z)): return _body_clear(pos, o, r0)
 		if not nav_blocked(tx, tz) and sim.roomAt(tx, tz) == r0:
 			var mid: Vector3 = (pos + q) * .5
-			if not nav_blocked(floori(mid.x), floori(mid.z)): return o
+			if not nav_blocked(floori(mid.x), floori(mid.z)): return _body_clear(pos, o, r0)
 	return Vector3.ZERO
+
+# ... and not half of it either: a sidestep ends BODY short of a table, a bed or a wall. Who is nearer already (his way
+# leads there) is pushed no closer.
+const BODY := .24
+func _body_clear(pos: Vector3, off: Vector3, room) -> Vector3:
+	var q := pos + off
+	if off.x > 0.0 and _shut(q.x + BODY, q.z, Vector2(0, .22), room): q.x = maxf(pos.x, floorf(q.x + BODY) - BODY)
+	elif off.x < 0.0 and _shut(q.x - BODY, q.z, Vector2(0, .22), room): q.x = minf(pos.x, floorf(q.x - BODY) + 1.0 + BODY)
+	if off.z > 0.0 and _shut(q.x, q.z + BODY, Vector2(.22, 0), room): q.z = maxf(pos.z, floorf(q.z + BODY) - BODY)
+	elif off.z < 0.0 and _shut(q.x, q.z - BODY, Vector2(.22, 0), room): q.z = minf(pos.z, floorf(q.z - BODY) + 1.0 + BODY)
+	return q - pos
+func _shut(x: float, z: float, half: Vector2, room) -> bool:     # half: to his shoulders, for the corners
+	for k in [0.0, 1.0, -1.0]:
+		var tx := floori(x + half.x * k)
+		var tz := floori(z + half.y * k)
+		if nav_blocked(tx, tz) or not is_same(sim.roomAt(tx, tz), room): return true
+	return false
 
 var audit_all = false   # debug audit: every puppet visible + full-rate animation
 var distant_animation_step := 3
@@ -1994,6 +2090,36 @@ func machine_stage(rid, keys: Array):
 	_stage[kid] = res
 	return res
 
+# The light under the lamp of an operating table while they work: a cone of it, seen in the air.
+func _lamp_light(lamp: MeshInstance3D, k: float) -> void:
+	var cone: MeshInstance3D = lamp.get_node_or_null("light")
+	if cone == null:
+		if k <= .01: return
+		cone = MeshInstance3D.new()
+		cone.name = "light"
+		var shape := CylinderMesh.new()
+		shape.top_radius = .20; shape.bottom_radius = .40; shape.height = .74
+		shape.radial_segments = 20; shape.rings = 1; shape.cap_top = false; shape.cap_bottom = false
+		cone.mesh = shape
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		m.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		var fade := GradientTexture2D.new()
+		fade.gradient = Gradient.new()
+		fade.gradient.colors = PackedColorArray([Color.WHITE, Color(1, 1, 1, .45), Color(1, 1, 1, 0)])
+		fade.gradient.offsets = PackedFloat32Array([0.0, .5, 1.0])
+		fade.width = 4; fade.height = 64
+		fade.fill_from = Vector2.ZERO; fade.fill_to = Vector2(0, .5)     # the side of a cylinder has the upper half of the picture
+		m.albedo_texture = fade
+		cone.material_override = m
+		cone.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lamp.add_child(cone)
+		cone.position = Vector3(0, -.39, 0)
+	cone.visible = k > .01
+	cone.material_override.albedo_color = Color(1.0, .95, .78, .17 * k)
+
 func _anim_rooms(gdt: float) -> void:
 	if wb == null: return
 	anim_t += gdt
@@ -2037,10 +2163,6 @@ func _anim_rooms(gdt: float) -> void:
 						var mo = _own_mat(mi)
 						if mo:
 							mo.emission_energy_multiplier = (0.55 + 2.35 * absf(sin(anim_t * 15.0 + float(mi.get_index())))) if act else 0.14
-					"scan_beam":
-						mi.global_transform = Transform3D(base.basis, base.origin + base.basis.z.normalized() * (sin(anim_t * 3.6) * 0.36 * kk))
-						var ms = _own_mat(mi)
-						if ms: ms.emission_energy_multiplier = 1.85 if act else 0.15
 					"xray_arm":
 						mi.global_transform = Transform3D(base.basis, base.origin + Vector3(0.0, sin(anim_t * 3.2) * 0.16 * kk, 0.0))
 					"centrifuge":
@@ -2050,9 +2172,9 @@ func _anim_rooms(gdt: float) -> void:
 						var mp = _own_mat(mi)
 						if mp: mp.emission_energy_multiplier = 1.95 if act else 0.18
 					"surg_lamp":
-						mi.global_transform = base * Transform3D(Basis(Vector3.RIGHT, sin(anim_t * 1.8) * 0.09 * kk), Vector3.ZERO)
 						var ml = _own_mat(mi)
 						if ml: ml.emission_energy_multiplier = 2.15 if act else 0.42
+						_lamp_light(mi, kk if act else 0.0)
 					"prism_spin":
 						var rot_b: Basis = Basis(Vector3.UP, anim_t * 2.8 if act else 0.0) * Basis(Vector3.RIGHT, sin(anim_t * 1.9) * 0.35 if act else 0.0)
 						mi.global_transform = Transform3D(base.basis * rot_b, base.origin + Vector3(0.0, 0.04 * absf(sin(anim_t * 3.0)) * kk, 0.0))
@@ -2072,6 +2194,15 @@ func _anim_rooms(gdt: float) -> void:
 			if rm_obj != null:
 				_emit_treatment_fx(rm_obj)
 	room_k.clear()
+	for piv in _scan_lines.keys():
+		if not is_instance_valid(piv):
+			_scan_lines.erase(piv)
+			continue
+		var line: Decal = _scan_lines[piv]
+		var k: float = line.get_meta("k", 0.0)
+		line.visible = k > .02
+		line.emission_energy = k * (2.6 + .5 * sin(anim_t * 9.0))
+		line.set_meta("k", 0.0)
 
 func _emit_treatment_fx(r: Dictionary) -> void:
 	if not str(r.type) in ["pump", "inflate", "colors", "electro"]: return

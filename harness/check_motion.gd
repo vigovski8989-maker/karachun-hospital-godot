@@ -632,8 +632,11 @@ func _bed_stay(sim: Sim, p: Dictionary, spot: Dictionary, gdt: float, hold := 0.
 		sim.tickVs(p, gdt)
 		if p.vs and p.vs.ph == "sat":
 			p.held = float(p.get("held", 0.0)) + gdt
-			if p.held > hold: sim.leaveSeat(p)
-		if not p.vs:
+			if p.held > hold:
+				p.t = CharPuppet.SEAT_T.lie     # as the sim does it: what is left of the treatment is for getting up
+				sim.leaveSeat(p)
+		elif not p.vs: p.t -= gdt * 1.5
+		if not p.vs and p.t <= 0.0:
 			p.state = "leave"
 			var door: Dictionary = sim.doorOut(sim.room_by_id(p.room))
 			sim.goTo(p, door.x, door.y)
@@ -661,6 +664,8 @@ func _check_bed(type: String, speed: int, alone := false) -> void:
 	var spin := 0.0
 	var lay := 0.0
 	var stood := 0.0
+	var slid := 0.0
+	var feet := INF
 	var out := false
 	for frame in int(40.0 / gdt):
 		out = _bed_stay(sim, p, set_up[3], gdt)
@@ -673,6 +678,12 @@ func _check_bed(type: String, speed: int, alone := false) -> void:
 		jump = maxf(jump, step.length() / gdt)
 		spin = maxf(spin, absf(angle_difference(yaw, pp.rotation.y)) / gdt)
 		lay = maxf(lay, pp.lie_k)
+		if pp.lie_k > .3 and type != "diag":   # leaning back: his hips are on the mattress to stay, his legs lie on it
+			var bed: Node3D = pp._bed_of(view, set_up[3]).piv
+			var hips: Vector3 = pp.skel.to_global(pp.skel.get_bone_global_pose(pp.skel.find_bone("pelvis")).origin) - bed.global_position
+			slid = maxf(slid, maxf(Vector2(hips.x, hips.z).length(), absf(hips.y - pp._lie_h - .085)))
+			for bone in ["foot_l", "foot_r"]:
+				feet = minf(feet, pp.skel.to_global(pp.skel.get_bone_global_pose(pp.skel.find_bone(bone)).origin).y - pp._lie_h)
 		if p.state == "enter" or pp._seat_w > .0 or pp.lie_k > .0: continue
 		step -= pp.sep_off - shifted   # what the nurse pushes him aside is not his walk
 		if step.length() < .2 * gdt:
@@ -687,8 +698,9 @@ func _check_bed(type: String, speed: int, alone := false) -> void:
 		label, travel, ahead / maxf(travel, .01), backwards, jump, spin, stood, gap])
 	_check(out and gap < .4, label + "he leaves the room with his sim (%.2f m apart)" % gap)
 	_check(stood < .9, label + "he does not stand by the bed for long (%.1f s)" % stood)
-	_check(lay == 1.0, label + "he lies down before he gets up again")
+	_check(lay == 1.0, label + "he lies down before he gets up again (%.2f)" % lay)
 	_check(p.state == "leave" and pp.lie_k == 0.0, label + "he is up and leaving")
+	_check(slid < .06 and feet > -.02, label + "he lies back with his hips and legs on the mattress (%.2f m off it, feet %.2f m above it)" % [slid, feet])
 	_check(travel > 2.0 and ahead / travel > .85 and backwards < .1, label + "the body looks where it walks (%.2f ahead, %.2f m backwards)" % [ahead / maxf(travel, .01), backwards])
 	_check(jump < 3.6 and spin < Sim.TURN_W * 1.3, label + "no jump or snap on the way (%.1f m/s, %.1f rad/s)" % [jump, spin])
 	view.queue_free()
@@ -803,6 +815,7 @@ func _check_stretcher(speed: int) -> void:
 	var beside := INF
 	var was = null
 	var under_way := false
+	var deep := 0
 	var t := 0.0
 	while p.get("transport") and t < 60.0:
 		t += gdt
@@ -821,10 +834,12 @@ func _check_stretcher(speed: int) -> void:
 		was = bed.transform
 		if not under_way: continue
 		var by: CharPuppet = view.puppets[man.id]
-		for side in ["l", "r"]:
-			off.append(bed.to_local(by.hand_world("hand_" + side)).distance_to(Vector3(.29 if side == "l" else -.29, .95, -.79)))
+		var ride: Dictionary = view.ambulance_view.rides[p.id]
+		var handles: Array[Vector3] = view.ambulance_view.handles(ride)
+		for i in 2: off.append(by.hand_world(["hand_l", "hand_r"][i]).distance_to(handles[i]))
+		deep += int(ride.go.depth() > .12)
 		var q: Vector3 = bed.to_local(view.puppets[other.id].position)
-		if q.z > -.5 and q.z < 1.2: beside = minf(beside, absf(q.x))
+		if q.z > -1.3 and q.z < .83: beside = minf(beside, absf(q.x))     # beside the stretcher itself, from end to end
 	off.sort()
 	var half: float = off[off.size() / 2] if off.size() else INF
 	var most: float = off[int(off.size() * .95)] if off.size() else INF
@@ -834,6 +849,7 @@ func _check_stretcher(speed: int) -> void:
 	_check(spin < 3.6, label + "it does not spin (%.1f rad/s)" % spin)
 	_check(half < .12 and most < .22, label + "his hands are on the handles (%.2f m, 95%%: %.2f)" % [half, most])
 	_check(beside > .4, label + "a man in the way steps aside (%.2f m)" % beside)
+	_check(deep * 40 <= off.size(), label + "it does not go through walls and furniture (%d of %d frames)" % [deep, off.size() / 2])
 	view.queue_free()
 
 # At the pharmacy counter the tray is put down and picked up again, never gone or thrown, and the medicine comes off it.

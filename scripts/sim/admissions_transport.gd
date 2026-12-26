@@ -3,6 +3,74 @@ extends RefCounted
 const UNLOAD_TIME := 1.5
 const WORK_STATES := ["stretcher_pickup", "stretcher_carry", "stretcher_handoff"]
 
+# The orderly brings a lying patient right to the bed, waits by the door for a bed to become free, and there he is moved
+# over from the stretcher. false = as it was: he is let down inside the door, stands in the queue and walks to the bed.
+static var to_bed := true
+const SET_OFF := 2.2         # s from the handles until it is out of the room and he can walk at his pace
+const LIFT := 4.0            # s by the bed: up to it, "one, two, three", across
+const CALL_AHEAD := 7        # tiles before the door from which the next free bed is kept for him
+const DOOR_WAIT := 40.0      # s by the door, then he goes to the queue like everybody
+
+# the beds of a room to which a patient is brought lying down
+static func takes_lying(sim, room) -> bool:
+	return to_bed and room and room.type not in [Sim.Partner.NEED, "morgue"] and room.get("sp") and sim.spotPatient(room).get("pose") == "lie"
+
+static func _free_bed(sim, p: Dictionary, room):
+	for slot in ([room] if p.get("postop") else sim.v25Group(room)):
+		if slot.busy != null or not sim.staffReady(slot): continue
+		var owner = Sim.Beds.booked_for(sim, slot) if slot.type in Sim.Beds.TYPES else null
+		if owner == null or owner.id == p.id: return slot
+	return null
+
+# Somebody on a stretcher is almost at the door of this room: he goes first.
+static func expected(sim, room: Dictionary, p: Dictionary) -> bool:
+	if not to_bed: return false
+	for q in sim.S.pats:
+		if q.id == p.id or not q.get("transport") or not q.transport.get("at_door", false): continue
+		var target = sim.room_by_id(q.transport.get("target"))
+		if target and (target.id == room.id or room in sim.v25Group(target)): return true
+	return false
+
+static func _to_bed(sim, s: Dictionary, p: Dictionary, room: Dictionary) -> bool:
+	var slot = _free_bed(sim, p, room)
+	if slot == null: return false
+	var spot: Dictionary = sim.spotPatient(slot)
+	var route = sim.path(s.x, s.y, spot.x, spot.y)
+	if route == null: return false
+	s.path = route
+	slot.busy = p.id
+	p.room = slot.id
+	p.transport.slot = slot.id
+	p.transport.at_door = false
+	return true
+
+# on the way with a stretcher to a bed; true when he is there
+static func _carry_to_bed(sim, s: Dictionary, p: Dictionary, room: Dictionary, arrived: bool, dt: float) -> bool:
+	if p.transport.get("slot") != null: return arrived
+	if s.path.size() <= CALL_AHEAD:
+		p.transport.at_door = true
+		if _to_bed(sim, s, p, room): return false
+	if not arrived: return false
+	p.transport.queued = float(p.transport.get("queued", 0.0)) + dt
+	return p.transport.queued > DOOR_WAIT
+
+static func _lay_down(sim, p: Dictionary, slot: Dictionary) -> void:
+	p.room = slot.id
+	slot.busy = p.id
+	p.state = "treat"
+	p.t = sim.r_dur(p)
+	p.tT = p.t
+	sim.takeSeat(p, sim.spotPatient(slot))
+	p.vs.ph = "sat"
+
+# the bed kept for him is free again when he is not brought to it
+static func _give_up_bed(sim, p) -> void:
+	if not p or not p.get("transport"): return
+	var slot = sim.room_by_id(p.transport.get("slot"))
+	if slot and slot.busy == p.id: slot.busy = null
+	if p.transport.get("slot") != null: p.room = null
+	for key in ["slot", "at_door", "queued"]: p.transport.erase(key)
+
 static func unload(p: Dictionary, stretcher := true) -> void:
 	p.state = "stretcher" if stretcher else "ambulance_walkout"
 	p.stretcher_case = stretcher
@@ -35,6 +103,7 @@ static func update_patient(sim, p: Dictionary, dt: float) -> bool:
 		return true
 	var carrier = sim.staff_by_id(ride.carrier)
 	if not carrier or carrier.get("transport_patient") != p.id or carrier.state not in WORK_STATES:
+		_give_up_bed(sim, p)
 		ride.carrier = null
 		ride.moving = false
 	if p.state == "dead":
@@ -59,6 +128,7 @@ static func update_patient(sim, p: Dictionary, dt: float) -> bool:
 	var decay := (0.16 if ride.moving else 0.57) if outside else (0.05 if ride.moving else 0.19)
 	p.health -= dt * decay * TycoonSystems.decay_mul(sim)
 	if p.health <= 0:
+		_give_up_bed(sim, p)
 		p.erase("transport")
 		sim.die(p, "stretcher_delay" if outside else "internal_transfer")
 		if outside:
@@ -101,7 +171,7 @@ static func _assign(sim, p: Dictionary) -> bool:
 	if orderlies.is_empty(): return false
 	var room = destination(sim, p)
 	if room == null: return false
-	if _handoff_path(sim, p, room) == null: return false
+	if _handoff_path(sim, p, room, p.state == "dead") == null: return false
 	var selected = null
 	var best := INF
 	var chosen: Array = []
@@ -146,10 +216,13 @@ static func destination(sim, p: Dictionary):
 			best = score
 	return selected
 
-static func _handoff_path(sim, from: Dictionary, room):
+static func _handoff_path(sim, from: Dictionary, room, dead := false):
 	if room.type == Sim.Partner.NEED: return sim.path(from.x, from.y, room.gate_x, sim.S.h - 1)
 	var door: Dictionary = room.door
 	var exit: Dictionary = sim.doorOut(room)
+	if not dead and takes_lying(sim, room):
+		var outside = sim.path(from.x, from.y, exit.x, exit.y)
+		if outside != null: return outside
 	var inside := Vector2i(2 * int(door.x) - int(exit.x), 2 * int(door.y) - int(exit.y))
 	for cell in [inside, Vector2i(door.x, door.y)]:
 		if not sim.walk(cell.x, cell.y): continue
@@ -165,13 +238,14 @@ static func update_staff(sim, s: Dictionary, dt: float) -> bool:
 		return true
 	var room = destination(sim, p) if s.state == "stretcher_pickup" or p.need == Sim.Partner.NEED else sim.room_by_id(p.transport.get("target"))
 	if not room or (p.state == "dead" and sim.morgueFree() <= 0):
+		_give_up_bed(sim, p)
 		p.transport.carrier = null
 		p.transport.moving = false
 		_release(sim, s)
 		return true
 	if s.state == "stretcher_pickup":
 		if not sim.move(s, dt): return true
-		var route = _handoff_path(sim, s, room)
+		var route = _handoff_path(sim, s, room, p.state == "dead")
 		if route == null:
 			p.transport.carrier = null
 			_release(sim, s)
@@ -180,7 +254,10 @@ static func update_staff(sim, s: Dictionary, dt: float) -> bool:
 		s.state = "stretcher_carry"
 		p.transport.moving = true
 		p.transport.target = room.id
+		if to_bed: s.set_off = sim.S.t + SET_OFF
+		if p.state != "dead" and takes_lying(sim, room): _carry_to_bed(sim, s, p, room, false, 0.0)
 		return true
+	if s.state == "stretcher_carry" and sim.S.t < float(s.get("set_off", 0.0)): return true
 	if s.state == "stretcher_carry":
 		var pace := clampf(float(sim.eff(s)), 0.65, 1.45)
 		var arrived: bool = sim.move(s, dt, 1.7 * pace)
@@ -188,13 +265,15 @@ static func update_staff(sim, s: Dictionary, dt: float) -> bool:
 		p.y = s.y
 		p.dir = s.dir
 		p.yaw = s.yaw
+		if p.state != "dead" and takes_lying(sim, room): arrived = _carry_to_bed(sim, s, p, room, arrived, dt)
 		if arrived:
 			s.state = "stretcher_handoff"
-			s.transfer_until = sim.S.t + .85
+			s.transfer_until = sim.S.t + (LIFT if p.transport.get("slot") != null else .85)
 			if p.state != "dead" and room.type != Sim.Partner.NEED: _notify_receiving_team(sim, room, p)
 		return true
 	if sim.S.t >= float(s.get("transfer_until", 0.0)):
 		var outside: bool = p.transport.get("outside", true)
+		var slot = sim.room_by_id(p.transport.get("slot"))
 		p.erase("transport")
 		if p.state == "dead":
 			sim.store_in_morgue(p)
@@ -204,6 +283,7 @@ static func update_staff(sim, s: Dictionary, dt: float) -> bool:
 			p.stretcher_case = true
 			p.intake_room = room.id if room.type == "intake" else null
 			Sim.Expansion.route(sim, p, str(room.type))
+			if slot: _lay_down(sim, p, slot)
 			if outside: sim.S.stretcher_delivered = int(sim.S.get("stretcher_delivered", 0)) + 1
 			else: sim.S.internal_transfers = int(sim.S.get("internal_transfers", 0)) + 1
 			sim.msg("🚑 %s доставлен(а) в «%s»." % [p.name, sim.drm(room.type).name])
@@ -215,17 +295,18 @@ static func update_staff(sim, s: Dictionary, dt: float) -> bool:
 	return true
 
 static func _notify_receiving_team(sim, room: Dictionary, p: Dictionary) -> void:
-	if room.busy != null: return
+	if room.busy != null and p.transport.get("slot") == null: return
 	for post in [room, sim.room_by_id(room.get("doctor_post"))]:
 		if not post: continue
 		var staff = sim.staff_by_id(post.staff)
 		if staff and staff.state == "work" and not staff.get("vs"):
 			staff.receive_patient = p.id
-			staff.receive_until = sim.S.t + .85
+			staff.receive_until = sim.S.t + (LIFT if p.transport.get("slot") != null else .85)
 
 static func _release(sim, s: Dictionary) -> void:
 	s.erase("transport_patient")
 	s.erase("transfer_until")
+	s.erase("set_off")
 	s.path = []
 	s.state = "idle"
 	sim.v42Back(s)
@@ -235,5 +316,6 @@ static func restore(sim) -> void:
 		if s.state in WORK_STATES: _release(sim, s)
 	for p in sim.S.pats:
 		if p.get("transport"):
+			_give_up_bed(sim, p)
 			p.transport.carrier = null
 			p.transport.moving = false

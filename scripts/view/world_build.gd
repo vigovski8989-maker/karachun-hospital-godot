@@ -912,7 +912,7 @@ func _fence() -> void:
 				_contact(Vector2(u + .18, v + .5), Vector2(.58, 1.5), .34, true)
 			if v == H - 1 or sim.isHole(u, v + 1):
 				var is_main_ent := (v == H - 1 and absi(u - int(S.ent.x)) <= 1)
-				var is_amb_ent := (v == H - 1 and u == intake_door_x)
+				var is_amb_ent := (v == H - 1 and absi(u - intake_door_x) <= 1)     # a stretcher swings round here: the way along the wall is 1 m wide
 				if not is_main_ent and not is_amb_ent:
 					box(1.0, .28, .30, u, -.15, v + .96, ext_plinth)
 					box(1.0, cut_h, .24, u, .08, v + .97, ext_stone)
@@ -1039,9 +1039,7 @@ func _build_biome_props(s: Dictionary, W: int, H: int) -> void:
 		for cx in [s.ent.x - 13.8, s.ent.x - 9.2, s.ent.x + 15.6]:
 			box(3.4, 0.16, 2.8, float(cx) - 1.7, 2.58, float(H) + 8.5, snow_c)
 	if bool(b.get("waterfront", false)):
-		box(W + 76.0, 0.04, 4.4, -38.0, -0.145, float(H) + 7.1, Color("#e8d39f"))
-		box(W + 120.0, 0.05, 22.0, -60.0, -0.135, float(H) + 11.4, Color("#3394a6"))
-		box(W + 90.0, 0.03, 0.65, -45.0, -0.115, float(H) + 11.1, Color("#d4f3f7"))
+		_sea(W, H)
 		if bool(b.get("resort_umbrellas", false)):
 			var u_cols := [Color("#e05a47"), Color("#3e9bc2"), Color("#e8b035")]
 			for ui in 4:
@@ -1073,6 +1071,23 @@ func _build_biome_props(s: Dictionary, W: int, H: int) -> void:
 		for si in range(-6, W + 6, 4):
 			if absi(si - int(s.ent.x)) <= 2: continue
 			box(0.28, 0.62, 0.28, float(si), -0.12, float(H) + 1.45, Color("#d6a542"))
+
+# The beach and the open sea behind it, wider and deeper than the camera ever sees: it has no far bank and no ends.
+const BEACH := 6.86        # m from the front of the grounds to the sand, just past the pavement over the road
+const SHORE := 14.0        # and to the water's edge
+const SEA := Vector2(720, 320)
+func _sea(W: int, H: int) -> void:
+	var m := ShaderMaterial.new()
+	m.shader = preload("res://shaders/sea.gdshader")
+	m.set_shader_parameter("shore", float(H) + SHORE)
+	var quad := MeshInstance3D.new()
+	var plane := PlaneMesh.new()
+	plane.size = SEA
+	quad.mesh = plane
+	quad.material_override = m
+	quad.position = Vector3(W * .5, -.128, float(H) + BEACH + SEA.y * .5)
+	quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(quad)
 
 # ---------- furniture ----------
 func place_yaw(t, r) -> float:
@@ -1138,6 +1153,7 @@ func place_furn(t, r, key) -> Node3D:
 	piv.rotation.y = place_yaw(t, r)
 	g.position = Vector3.ZERO if is_custom_proc else Vector3(-nf[0] / 2.0, 0, -nf[1] / 2.0)
 	piv.add_child(g)
+	if r != null and k in CHAIRS: piv.set_meta("chair", "%s %s" % [mk, r.type])
 	live.add_child(piv)
 	# named animated parts stay dynamic (moved out of the merge set later)
 	if not parts.has(key): parts[key] = {}
@@ -1149,6 +1165,62 @@ func place_furn(t, r, key) -> Node3D:
 			mi.set_meta("keep", true)
 	if items_nodes.has(key): items_nodes[key].append({"t": t, "piv": piv})
 	return piv
+
+# A chair is drawn up to the desk and pushed back when somebody gets up (CharPuppet._chair_slide), so it cannot be a part
+# of the still mesh of the room: it gets a body of its own under its marker. One mesh for all chairs of a kind.
+const CHAIRS := ["chair_plain", "chair_office", "chair"]
+static var _chair_mesh := {}
+static var drawn := {}     # tile -> how far its chair is drawn up or pushed back now: kept when the room is built anew (the camera turned)
+
+func _own_body(piv: Node3D, marker: Node3D, tile: Vector2i) -> void:
+	var kind: String = piv.get_meta("chair")
+	if not _chair_mesh.has(kind):
+		var here: Transform3D = (piv.global_transform if piv.is_inside_tree() else _gx(piv)).affine_inverse()
+		var groups := {}
+		for mi in piv.find_children("*", "MeshInstance3D", true, false):
+			if mi.mesh == null or mi.has_meta("keep"): continue
+			var xf: Transform3D = here * (mi.global_transform if mi.is_inside_tree() else _gx(mi))
+			var nxf := Transform3D(xf.basis.inverse().transposed(), Vector3.ZERO)
+			for si in mi.mesh.get_surface_count():
+				if mi.mesh is ArrayMesh and (mi.mesh as ArrayMesh).surface_get_primitive_type(si) != Mesh.PRIMITIVE_TRIANGLES: continue
+				var m: Material = mi.get_active_material(si)
+				if m == null: m = Geo.mat(Color(0.8, 0.8, 0.8))
+				var plain: bool = _plain(m)
+				var gm: Material = pbr_mat(m.cull_mode == BaseMaterial3D.CULL_DISABLED) if plain else m
+				var e := _src_arrays(mi.mesh, si)
+				if xf.basis.determinant() < 0: e = _flipped(e)
+				if e.v.size() == 0: continue
+				if not groups.has(gm): groups[gm] = [PackedVector3Array(), PackedVector3Array(), PackedColorArray(), PackedVector2Array(), PackedVector2Array()]
+				var G: Array = groups[gm]
+				G[0].append_array(xf * (e.v as PackedVector3Array))
+				G[1].append_array(nxf * (e.n as PackedVector3Array))
+				G[2].append_array(_colors(e, m.albedo_color if plain else Color.WHITE))
+				G[3].append_array(e.uv)
+				var rough := PackedVector2Array()
+				rough.resize(e.v.size())
+				rough.fill(Vector2(snappedf(m.roughness, .05), snappedf(m.metallic, .1)) if plain else Vector2.ZERO)
+				G[4].append_array(rough)
+		var mesh := ArrayMesh.new()
+		for gm in groups:
+			var a := []
+			a.resize(Mesh.ARRAY_MAX)
+			a[Mesh.ARRAY_VERTEX] = groups[gm][0]
+			a[Mesh.ARRAY_NORMAL] = groups[gm][1]
+			a[Mesh.ARRAY_COLOR] = groups[gm][2]
+			a[Mesh.ARRAY_TEX_UV] = groups[gm][3]
+			a[Mesh.ARRAY_TEX_UV2] = groups[gm][4]
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+			mesh.surface_set_material(mesh.get_surface_count() - 1, gm)
+		_chair_mesh[kind] = mesh
+	var body := MeshInstance3D.new()
+	body.name = "Chair"
+	body.mesh = _chair_mesh[kind]
+	marker.add_child(body)
+	if drawn.has(tile):
+		marker.set_meta("p0", marker.position)
+		marker.position += drawn[tile]
+	piv.get_parent().remove_child(piv)
+	piv.queue_free()
 
 func decor46_room(r) -> void:
 	var L = DL46.get(r.type)
@@ -1333,6 +1405,7 @@ func _merge() -> void:
 			var mk = Node3D.new()
 			dyn.add_child(mk)
 			mk.global_transform = it.piv.global_transform
+			if it.piv.has_meta("chair"): _own_body(it.piv, mk, Vector2i(int(it.t.x), int(it.t.y)))
 			it.piv = mk
 	var groups = {}
 	var keep = []

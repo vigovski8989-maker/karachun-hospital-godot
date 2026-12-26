@@ -179,11 +179,10 @@ static func enrich(g: Node3D, mk: String, room_type := "") -> void:
 			_b(g, Vector3(0.24, 0.045, 0.18), "folder_b", Vector3(cx + 0.16, ry + 0.024, cz + 0.04), 0.006)
 		"scanner":
 			_machine_plinth(g, bb, true)
-			# Brass trim bezel on scanner housing + copper side manifold, analog gauge & live laser scan bar
+			# Brass trim bezel on scanner housing + copper side manifold & analog gauge (the line of light: WorldView.scan_line)
 			_b(g, Vector3(bb.size.x * 0.92, 0.045, 0.38), "walnut", Vector3(cx, 0.052, bb.position.z + 0.26), 0.01)
 			_c(g, 0.055, 0.055, 0.68, "copper", Vector3(bb.end.x - 0.06, 0.56, bb.position.z + 0.34), 10)
 			_dial_gauge(g, Vector3(bb.end.x - 0.05, 1.02, bb.position.z + 0.44), false, true)
-			_part(_b(g, Vector3(bb.size.x * 0.68, 0.030, 0.048), "laser_teal", Vector3(cx, clampf(top_y - 0.32, 0.95, 1.48), cz - 0.08), 0.008), "scan_beam")
 			var b_sc := Geo.sphere(g, 0.045, _m("beacon_amber"), Vector3(cx, top_y + 0.03, bb.position.z + 0.30), 0.85)
 			_part(b_sc, "beacon")
 		"pumpmachine", "inflator":
@@ -255,8 +254,9 @@ static func enrich(g: Node3D, mk: String, room_type := "") -> void:
 			_b(g, Vector3(0.20, 0.25, 0.022), "oak", Vector3(cx, mat_y + 0.06, bb.end.z + 0.015), 0.004)
 			_b(g, Vector3(0.16, 0.20, 0.010), "dial", Vector3(cx, mat_y + 0.06, bb.end.z + 0.026), 0.002)
 			if room_type in ["surgery", "neurosurgery", "transplant"]:
-				_c(g, 0.028, 0.034, 1.72, "chrome", Vector3(bb.end.x + 0.10, 0.86, cz - 0.16), 8)
-				_b(g, Vector3(0.32, 0.036, 0.042), "chrome", Vector3(cx + 0.14, 1.72, cz - 0.16), 0.006)
+				# the lamp on a post behind the head: beside the table is where they stand and where the stretcher comes
+				_c(g, 0.028, 0.034, 1.72, "chrome", Vector3(cx, 0.86, bb.position.z + 0.03), 8)
+				_b(g, Vector3(0.042, 0.036, cz - 0.10 - bb.position.z), "chrome", Vector3(cx, 1.72, (bb.position.z + cz - 0.10) * 0.5), 0.006)
 				_part(_c(g, 0.20, 0.24, 0.055, "glow_w", Vector3(cx, 1.66, cz - 0.14), 14), "surg_lamp")
 		"shelf":
 			if room_type == "colors":

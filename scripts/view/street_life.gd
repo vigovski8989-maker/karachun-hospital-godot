@@ -249,7 +249,7 @@ func _make_walker(glb_path: String, phase: float) -> Dictionary:
 			mi.set_surface_override_material(si, d)
 	return {"node": root_n, "ap": ap}
 
-func sync(sim, gdt: float) -> void:
+func sync(sim, gdt: float, van_x := INF) -> void:
 	if sim == null or sim.S.is_empty(): return
 	var W := int(sim.S.w)
 	var H := int(sim.S.h)
@@ -264,11 +264,8 @@ func sync(sim, gdt: float) -> void:
 		if float(p.y) >= float(H) - 1.2 and absf(float(p.x) - ent_x) <= 2.4:
 			cross_busy = true
 			break
-	var ambulance = sim.S.get("ambulance")
-	var partner = sim.S.get("partner_trip")
-	if not ambulance and partner and partner.phase != "queued": ambulance = partner
-	var amb_active: bool = ambulance != null
-	var amb_x := float(ambulance.get("gate_x", Expansion.unload_x(sim))) + 0.5 if amb_active else -999.0
+	var amb_active := van_x < INF
+	var amb_x := van_x if amb_active else -999.0
 
 	for c in cars:
 		var dir_x: float = float(c.dir)

@@ -680,6 +680,8 @@ var _gy = 0.0
 var thigh_l = -1
 var thigh_r = -1
 var lab_sit = false
+var _lab_arm := 1.0          # lab_side() of his stool
+var _lab_known := false
 static var _bed_sides = {}
 
 # a body standing on a solid item tile (sofa / desk after getting up, or a path that ends on the item): move to the
@@ -736,9 +738,23 @@ var _chair_stand = null
 var _chair_retry := 0.0
 var _chair_piv = null
 var _chair_ref = null
+# How far somebody working at a desk pulls the chair up to it: the layouts keep a whole tile between the middle of the
+# chair and the middle of the desk, and he sat with his arms stretched out to reach it.
+var _tuck := 0.0
+const DESK_EDGE := {"desk": .47, "chiefdesk": .55, "readdesk": .45}   # m from its middle to the edge he sits at
+const DESK_GAP := .30                                                  # m from the middle of the chair to that edge
+static func _to_desk(view, A: Vector3, f: Vector3) -> float:
+	if view == null: return 0.0
+	var ahead := _tile_at(A + f)
+	var it = view.item_at_tile(ahead.x, ahead.y)
+	if it == null or not DESK_EDGE.has(str(it.k)) or it.get("corr"): return 0.0
+	var fp = it.get("fp") if it.get("fp") else view.sim.fpOf(it.k)
+	var gap := (Vector3(it.x + fp[0] * .5, 0, it.y + fp[1] * .5) - A).dot(f) - float(DESK_EDGE[str(it.k)])
+	return clampf(gap - DESK_GAP, 0.0, .32)
+
 func _chair_slide(view, vs, A: Vector3, f: Vector3, amt: float) -> void:
 	if view == null or view.wb == null: return
-	if not is_same(_chair_ref, vs):
+	if not is_same(_chair_ref, vs) or _chair_piv != null and not is_instance_valid(_chair_piv):     # or the room was built anew: the camera turned
 		_chair_ref = vs; _chair_piv = null
 		for rid in view.wb.items_nodes:
 			for it in view.wb.items_nodes[rid]:
@@ -746,7 +762,40 @@ func _chair_slide(view, vs, A: Vector3, f: Vector3, amt: float) -> void:
 					_chair_piv = it.piv
 		if _chair_piv and not _chair_piv.has_meta("p0"): _chair_piv.set_meta("p0", _chair_piv.position)
 	if _chair_piv == null or not is_instance_valid(_chair_piv): return
-	_chair_piv.position = _chair_piv.get_meta("p0") - f * amt
+	_put_chair(_chair_piv.get_meta("p0") - f * amt)
+	_chair_piv.set_meta("by", eid)
+
+# With a desk in front there is no room to stand between it and the chair: the chair is moved back first, if there is
+# floor behind it, and drawn up again when he sits. How far, m; 0: it stays (a sofa, a bench, a wall behind).
+const PULL := .45
+var _pull := 0.0           # m the chair stands back now
+func _pull_back(view, A: Vector3, f: Vector3) -> float:
+	if view == null: return 0.0
+	var here := _tile_at(A)
+	var it = view.item_at_tile(here.x, here.y)
+	if it == null or not str(it.get("k", "")) in WorldBuild.CHAIRS or it.get("corr"): return 0.0
+	var ahead := _tile_at(A + f)
+	var behind := _tile_at(A - f)
+	if not view.nav_blocked(ahead.x, ahead.y) or view.nav_blocked(behind.x, behind.y): return 0.0
+	return PULL if is_same(view.sim.roomAt(behind.x, behind.y), view.sim.roomAt(here.x, here.y)) else 0.0
+
+func _put_chair(at: Vector3) -> void:
+	_chair_piv.position = at
+	var home: Vector3 = _chair_piv.get_meta("p0")
+	var tile := Vector2i(floori(home.x), floori(home.z))
+	if at.is_equal_approx(home): WorldBuild.drawn.erase(tile)
+	else: WorldBuild.drawn[tile] = at - home
+
+# He left without the usual getting up (called away, taken ill): the chair goes back to its place by itself.
+func _chair_home(gdt: float) -> void:
+	if is_instance_valid(_chair_piv) and _chair_piv.get_meta("by", null) == eid:
+		var home: Vector3 = _chair_piv.get_meta("p0")
+		if _pull > 0.0 and visible and position.distance_to(home) < .85: return     # he still stands before it
+		_put_chair(_chair_piv.position.move_toward(home, .8 * gdt))
+		if _chair_piv.position != home: return
+	_pull = 0.0
+	_chair_piv = null
+	_chair_ref = null
 
 func _chair_route(view, A: Vector3, M: Vector3, front: Vector3, f: Vector3) -> Array:
 	if view == null: return [front]
@@ -765,8 +814,9 @@ func _chair_route(view, A: Vector3, M: Vector3, front: Vector3, f: Vector3) -> A
 			# The office chair is narrower than its tile. Step around the
 			# cushion to its front lip before backing onto it.
 			var flank := (goal - A - f * .08).normalized()
-			path.append(A + flank * .35 + f * .38)
-			path.append(A + flank * .09 + f * .40)
+			var lip := .40 if _pull_back(view, A, f) == 0.0 else .24     # the chair is moved back: he stands farther from the desk
+			path.append(A + flank * .35 + f * (lip - .02))
+			path.append(A + flank * .09 + f * lip)
 		return path
 	return []
 
@@ -809,7 +859,7 @@ func _seat_kind(sim, e: Dictionary, sp, pose: String) -> String:
 	return str(sp.get("seat")) if sp.get("seat") else "chair"
 
 # which side of the bed has two free tiles to stand on (45.x v43BedSide)
-func _bed_side(sim, b) -> int:
+static func _bed_side(sim, b) -> int:
 	var t = b.t
 	var key = str(t.get_instance_id() if t is Object else hash(t))
 	if _bed_sides.has(key): return _bed_sides[key]
@@ -865,11 +915,11 @@ func _bed_way(view, from: Vector3, to: Vector3) -> Array:
 	out.append(way.back())
 	return out
 
-# Lying down and getting up: walk to the bed side looking ahead, turn the back to the mattress at the edge, sit, then swing
-# the legs in while lying back: yaw turns onto the bed's long axis, legs straighten (leg bones -> rest) in sync with the
-# tilt. The walk goes at walking pace, not by the sim's 2.6 s: the body may lie down up to a second later than the sim has
+# Lying down and getting up: walk to the bed side looking ahead, turn the back to the mattress at the edge, sit, turn along
+# the bed on the seat with the legs coming up on to it and the hands behind for support, and only then lie back. It used to
+# be one turn through the air from sitting to lying. The walk goes at walking pace, not by the sim's 2.6 s: the body may lie down up to a second later than the sim has
 # it, and somebody who has to get up at once first finishes lying down if the time to get up allows.
-func _bed_pose(sim, b, sp, view, gdt: float) -> Dictionary:
+func _bed_pose(sim, b, sp, view, gdt: float, rest := 0.0) -> Dictionary:
 	var t = b.t
 	var fp = t.get("fp") if t.get("fp") else sim.fpOf(t.k)
 	var az = int(fp[1]) >= int(fp[0])
@@ -883,7 +933,7 @@ func _bed_pose(sim, b, sp, view, gdt: float) -> Dictionary:
 	var E = C + sv * .42 + foot * .2
 	var yaw_out = atan2(sv.x, sv.z)
 	var T: float = SEAT_T.lie
-	var bed_t := T * .6                               # of it from standing at the bedside to lying
+	var bed_t := T * .6
 	var ph: String = _vs_ref.ph
 	var clock := float(_vs_ref.t)
 	if not is_same(_bed_path_vs, _vs_ref) or clock - (_bed_clock[1] if ph == _bed_clock[0] else 0.0) > .5:
@@ -905,12 +955,12 @@ func _bed_pose(sim, b, sp, view, gdt: float) -> Dictionary:
 		o.pos = _vs_from
 		return o
 	if _bed_path.is_empty(): _bed_path = [Ss, Ss]
-	if ph == "up" and not _bed_out and (_bed_k <= 0.0 or _bed_k >= 1.0 or T - clock <= _bed_k * bed_t):
+	if ph == "up" and not _bed_out and (_bed_k <= 0.0 or _bed_left(clock, rest) <= (_bed_k - 1.0) * BED_UP) and (_bed_k < .85 or _bed_k >= 1.0):   # almost down: down first
 		_bed_out = true
 		_bed_path = _bed_way(view, _along(_bed_path, _bed_at), P0)
 		if _bed_path.is_empty(): _bed_path = [Ss, Ss]
 		_bed_at = 0.0
-	if _bed_out and _bed_k > 0.0: _bed_k = maxf(0.0, _bed_k - gdt / bed_t)
+	if _bed_out and _bed_k > 0.0: _bed_k = maxf(0.0, _bed_k - gdt / BED_UP)
 	elif _bed_out or _bed_k <= 0.0:
 		var length := _way_len(_bed_path)
 		var left := length - _bed_at
@@ -929,19 +979,44 @@ func _bed_pose(sim, b, sp, view, gdt: float) -> Dictionary:
 		if left > 0.0 or off > .01: o.anim = "Walk"
 		if _bed_out or left > 0.0 or off > .05: return o
 		_bed_k = 1e-4
-	else: _bed_k = minf(1.0, _bed_k + gdt / bed_t)
-	if _bed_k < 1.0 / 3.0:
-		o.w = ease01(_bed_k * 3.0)
+	else: _bed_k = minf(1.0, _bed_k + gdt / (BED_DOWN if t.k != "scanner" else BED_DOWN * .82))
+	return _on_the_edge(_bed_k, _bed_out, o, Ss, E, C, yaw_out, Y0)
+
+# Between standing at S, sitting on the edge at E with his back to the bed and lying at C with his feet along yaw Y0.
+func _on_the_edge(k: float, out: bool, o: Dictionary, Ss: Vector3, E: Vector3, C: Vector3, yaw_out: float, Y0: float) -> Dictionary:
+	if k < BED_SIT:
+		o.w = ease01(k / BED_SIT)
 		o.pos = Ss.lerp(E, o.w)
-		o.anim = "Sitting_Exit" if _bed_out else "Sitting_Enter"
+		o.anim = "Sitting_Exit" if out else "Sitting_Enter"
 		o.spd = 1.4
 	else:
-		var u = ease01((_bed_k - 1.0 / 3.0) * 1.5)
+		var turn := clampf((k - BED_SIT) / (BED_TURNED - BED_SIT), 0.0, 1.0)
+		var back := ease01((k - BED_TURNED) / (1.0 - BED_TURNED))
+		var u := ease01(turn)
 		o.pos = E.lerp(C, u)
 		o.yaw = lerp_angle(yaw_out, Y0, u)
-		o.lie = u; o.w = 1.0
+		o.w = 1.0
+		o.lie = lerpf(BED_LEAN * u, 1.0, back)
+		_bed_on = u
+		_bed_knee = ease01(turn * 1.5)
+		_bed_lift = .16 * sin(turn * PI)
+		_bed_prop = ease01(turn * 2.2) * (1.0 - ease01(back * 1.5))
 		o.anim = "Sitting_Idle"; o.spd = 0.5
 	return o
+const BED_DOWN := 2.2       # s from standing at the bedside to lying
+const BED_UP := 1.75        # and back
+# How long he may go on lying after the sim has told him to get up: its own time for that is 2.6 s, and what remains of the
+# treatment (`rest`, run down at up to twice the pace) he would only stand and wait by the bed.
+static func _bed_left(clock: float, rest: float) -> float:
+	if rest > SEAT_T.lie + .1: rest = 0.0      # sent away before he was done
+	return maxf(SEAT_T.lie - clock - .2, SEAT_T.lie - clock + rest * .5 - .95) - BED_UP
+const BED_SIT := .28        # of it: he sits on the edge
+const BED_TURNED := .72     # he sits along the bed, legs on it
+const BED_LEAN := .24       # leaning back on his hands, of a right angle
+var _bed_on := -1.0         # his hips: 0 on the edge, 1 where he lies; -1 he is not on a bed
+var _bed_knee := 0.0        # knees: 0 as he sits, 1 straight
+var _bed_lift := 0.0        # his legs are lifted over the edge
+var _bed_prop := 0.0        # his hands are on the mattress behind him
 var pelvis_h = 0.95
 var lie_direct = false
 var _last_free = null
@@ -1036,7 +1111,7 @@ func _run_on(v: float, gdt: float) -> bool:
 	return _running
 
 func is_fixed() -> bool:
-	return pushing or at_handles or (seated or lab_sit) and (_seat_w > 0.3 or lie_k > 0.05)
+	return pushing or at_handles or _post_on or (seated or lab_sit) and (_seat_w > 0.3 or lie_k > 0.05)
 
 # An orderly with a stretcher (AmbulanceView.rides): he walks round to the handles, takes them, and from then on the
 # stretcher goes with his body. He turns slower, others step aside for him, and he walks at any speed: the run clip swings
@@ -1046,15 +1121,21 @@ var at_handles := false      # there already, waiting to go
 var _run_w := 0.0            # the run clip is on
 var push_w := 0.0            # hands on the handles, leaning into them
 var _rounds_bed := false     # on the way round to the handles: not through the stretcher
+var _grips: Array[Vector3] = []   # where his hands are on it
+var _to_gate := false
 const PUSH_TURN := 3.0       # rad/s
 const PUSH_LEAN := .09       # rad, each of two joints of the spine
 const BED_DETOUR := 6        # tiles more than straight past the stretcher
 const AMBULANCE = preload("res://scripts/view/ambulance_view.gd")
+const Bedside = preload("res://scripts/view/bedside.gd")
 # view-only walk (lab nurse goes round the counter): sim position stays at the staff spot
 var vw_pos = null
 var vw_pts = []
 var vw_goal = ""
 var vw_planned_pv = false
+const VW_PACE := 1.6        # m/s
+var vw_pace := VW_PACE
+var _draw_from := 0.0       # how much of the blood test was over when she came to his arm
 var vw_home = Vector3.ZERO
 var vw_arrived = false
 var vw_arr_t = 0.0
@@ -1305,6 +1386,27 @@ func _smooth(sim, pts: Array) -> Array:
 		o.append(pts[j]); i = j
 	return o
 
+# Where she can stand beside somebody on the stool at P who looks along f: side 1 on his right.
+static func _beside(view, P: Vector3, f: Vector3, side: float) -> Array:
+	var out := []
+	var room = view.sim.roomAt(floori(P.x), floori(P.z))
+	if room == null: return out
+	var post: Dictionary = view.sim.spotStaff(room)
+	for ahead: float in [.45, .3, .2, .1]:
+		var goal := P + Vector3(-f.z, 0, f.x) * (.58 * side) + f * ahead
+		if view.sim.roomAt(floori(goal.x), floori(goal.z)) != room or _tile_at(goal) == _tile_at(P): continue
+		if [Vector3.ZERO, Vector3(.2, 0, 0), Vector3(-.2, 0, 0), Vector3(0, 0, .2), Vector3(0, 0, -.2)].all(func(o: Vector3) -> bool:
+			var t := _tile_at(goal + o)
+			return not view.nav_blocked(t.x, t.y)) and not view.nav_tiles(Vector2i(int(post.x), int(post.y)), _tile_at(goal), _tile_at(P)).is_empty(): out.append(goal)
+	return out
+
+# Which arm he lays on the counter: 1 the right one, -1 the left one if there is a wall or a cupboard on his right.
+static func lab_side(view, sp: Dictionary) -> float:
+	var P := Vector3(float(sp.x) + .5, 0, float(sp.y) + .5)
+	var py := dir_yaw(sp.get("dir"))
+	var f := Vector3(sin(py), 0, cos(py))
+	return -1.0 if _beside(view, P, f, 1.0).is_empty() and not _beside(view, P, f, -1.0).is_empty() else 1.0
+
 # The lab nurse goes round to the patient q and stands beside him, by the arm on the counter: his right side, else the
 # left. While he is still walking in (vw_planned_pv false) she only comes as near as leaves his way to the stool free,
 # and waits there.
@@ -1316,15 +1418,12 @@ func _vw_go_patient(sim, home: Vector3, q: Dictionary, r, view) -> void:
 	var P := Vector3(float(sp.x) + .5, 0, float(sp.y) + .5)
 	var py := dir_yaw(sp.get("dir"))
 	var f := Vector3(sin(py), 0, cos(py))
-	var right := Vector3(-f.z, 0, f.x)
-	var room = sim.roomAt(floori(P.x), floori(P.z))
 	_keep_off = _tile_at(P)
 	var best := []
-	for side: float in [1.0, -1.0]:
-		for ahead: float in [.45, .3, .2, .1]:
-			var goal := P + right * (.58 * side) + f * ahead
-			if not best.is_empty() or sim.roomAt(floori(goal.x), floori(goal.z)) != room: continue
-			if _nav_los(view, goal, goal, Vector2i.MIN): best = _nav_plan(view, vw_pos, goal)
+	var arm := lab_side(view, sp)
+	for side: float in [arm, -arm]:
+		for goal in _beside(view, P, f, side):
+			if best.is_empty(): best = _nav_plan(view, vw_pos, goal)
 	if not vw_planned_pv:
 		var way := [Vector3(float(q.x) + .5, 0, float(q.y) + .5)]
 		for t in q.path: way.append(Vector3(float(t.x) + .5, 0, float(t.y) + .5))
@@ -1334,6 +1433,9 @@ func _vw_go_patient(sim, home: Vector3, q: Dictionary, r, view) -> void:
 		var nearby: Vector3 = vw_pos + (P - vw_pos).normalized() * .3
 		if _nav_los(view, vw_pos, nearby, _tile_at(vw_pos), 0.0): best = [nearby]
 	vw_pts = best
+	var far := 0.0
+	for i in best.size(): far += best[i].distance_to(best[i - 1] if i else vw_pos)
+	vw_pace = clampf(far / 1.2, VW_PACE, 2.4)      # a long way round: quicker, he is waiting
 	vw_home_pts = best.duplicate(); vw_home_pts.reverse(); vw_home_pts.append(vw_home)
 
 # the least distance between two straight legs on the floor
@@ -1383,7 +1485,12 @@ func _vw_go_scanner(sim, view, home: Vector3, r) -> bool:
 	return false
 
 func _vw_go_home(_sim, home: Vector3, view = null) -> void:
-	vw_goal = "home"; vw_arrived = false
+	vw_goal = "home"; vw_arrived = false; vw_pace = VW_PACE
+	if view and vw_pos != null and _post_exit != Vector3.INF:     # round the stretcher first
+		vw_pts = [_post_exit]
+		vw_pts.append_array(_nav_plan(view, _post_exit, home))
+		_post_exit = Vector3.INF
+		return
 	# 0.9.9: re-plan the way back from where the body really is (the staff spot may have moved): never through a counter
 	if view and vw_pos != null:
 		vw_pts = _nav_plan(view, vw_pos, home)
@@ -1393,7 +1500,7 @@ func _vw_go_home(_sim, home: Vector3, view = null) -> void:
 
 func _vw_step(gdt: float, view) -> Vector3:
 	var before: Vector3 = vw_pos
-	var left = 1.6 * gdt
+	var left = vw_pace * gdt
 	while left > 0.0 and not vw_pts.is_empty():
 		var nx: Vector3 = vw_pts[0]
 		var d: float = vw_pos.distance_to(nx)
@@ -1412,14 +1519,23 @@ const LEG_BONES := ["thigh_l", "thigh_r", "calf_l", "calf_r", "foot_l", "foot_r"
 var _leg_idx = []
 
 # lying: legs go straight (blend leg bones to the rest pose) in sync with the tilt -> no "legs in the air"
-func _straighten_legs(u: float) -> void:
+func _straighten_legs(u: float, knee: float) -> void:
 	if skel == null: return
 	if _leg_idx.is_empty():
 		for n in LEG_BONES: _leg_idx.append(skel.find_bone(n))
 	for i in _leg_idx:
 		if i < 0: continue
 		var q: Quaternion = skel.get_bone_pose_rotation(i)
-		skel.set_bone_pose_rotation(i, q.slerp(skel.get_bone_rest(i).basis.get_rotation_quaternion(), clampf(u, 0, 1)))
+		var by := u if skel.get_bone_name(i).begins_with("thigh") else knee
+		skel.set_bone_pose_rotation(i, q.slerp(skel.get_bone_rest(i).basis.get_rotation_quaternion(), clampf(by, 0, 1)))
+
+# sitting up on the bed he leans on his hands
+func _prop_up(w: float) -> void:
+	var hips := to_local(skel.to_global(skel.get_bone_global_pose(hip_idx).origin))
+	var to_rig := skel.global_transform.affine_inverse() * global_transform
+	for side in [1.0, -1.0]:
+		var end := "l" if side > 0.0 else "r"
+		_ik2("upperarm_" + end, "hand_" + end, to_rig * Vector3(hips.x + side * .27, _lie_h + .06, hips.z - .36), w, to_rig.basis * Vector3(side * .4, .1, -1))
 
 # lying: put the pelvis on the mattress centre (measured from the current pose, any clip / model scale)
 func _place_lying() -> void:
@@ -1433,7 +1549,7 @@ func _place_lying() -> void:
 	var R = Basis(Vector3(1, 0, 0), -lie_k * PI / 2.0) * Basis.from_scale(model.scale)
 	var d_sit = Basis.from_scale(model.scale) * pl + Vector3(0, _gy, 0)
 	var d_lie = Vector3(0, _lie_h + 0.085, 0)
-	model.position = d_sit.lerp(d_lie, lie_k) - R * pl
+	model.position = d_sit.lerp(d_lie, lie_k if _bed_on < 0.0 else _bed_on) - R * pl
 var death_hold = false
 var slide = 0.0
 var sat0 = -1.0
@@ -1553,7 +1669,7 @@ func _pill() -> Node3D:
 	return pill
 
 # returns {node, t, r} of the bed/scanner item the seat spot belongs to
-func _bed_of(view, sp):
+static func _bed_of(view, sp):
 	if sp == null or sp.get("at") == null or view == null or view.wb == null: return null
 	for rid in view.wb.items_nodes:
 		for it in view.wb.items_nodes[rid]:
@@ -1577,6 +1693,71 @@ func _align_plain_chair(cushion: Vector3, weight: float) -> void:
 	adjustment.y = 0.0
 	model.position += adjustment.limit_length(.24) * weight
 
+# which way he is going, for those who are led along a way of their own
+func _way_yaw(to: Vector3) -> float:
+	var step: Vector3 = to - position + sep_off
+	return atan2(step.x, step.z) if Vector2(step.x, step.z).length() > .002 else rotation.y
+
+# Round a stretcher in the street to its far end, over the pavement: past it on the side of the road.
+func _gate_step(view, ride: Dictionary, to: Vector3, gdt: float) -> Vector3:
+	var here: Vector3 = (nav_pos if nav_pos != null else position - sep_off) * Vector3(1, 0, 1)
+	_to_gate = true
+	var fwd := AMBULANCE.Ride.ahead(ride.yaw)
+	var side := Vector3(fwd.z, 0, -fwd.x)
+	if side.z < 0.0: side = -side
+	var from: Vector3 = here - ride.pos
+	var goal := to
+	if from.dot(fwd) > -1.0:
+		var gate: Vector3 = view.ambulance_view.gate()
+		if here.z < gate.z - .1: goal = gate if absf(here.x - gate.x) < .12 else Vector3(gate.x, 0, minf(here.z, gate.z - .9))
+		elif from.dot(side) < .62: goal = ride.pos + fwd * maxf(from.dot(fwd), .4) + side * .72
+		else: goal = ride.pos - fwd * 1.15 + side * .72
+	return here.move_toward(goal, 1.5 * gdt)
+
+# ---------- a place by a bed (Bedside) ----------
+var _post_on := false       # he has got to it
+const POST_NEAR := 1.7      # m he goes without turning away from the patient
+var _post_goal := Vector3.INF
+var _post_w := 0.0
+var _post_l := Vector3.INF  # what his hands hold
+var _post_r := Vector3.INF
+var _post_lean := 0.0       # rad
+var _post_exit := Vector3.INF   # where he goes first when he leaves
+var _post_back := false     # a step backwards
+
+func _go_to_post(pos: Vector3, home: Vector3, view) -> void:
+	if vw_pos == null:
+		vw_pos = (nav_pos if nav_pos != null else position - sep_off) * Vector3(1, 0, 1)
+		vw_home = home
+	if vw_goal == "post" and (_post_goal.distance_to(pos) < .35 or vw_arrived and vw_pos.distance_to(pos) < POST_NEAR): return
+	vw_goal = "post"; vw_arrived = false; vw_arr_t = 0.0
+	_post_goal = pos
+	_keep_off = Vector2i.MIN
+	vw_pts = _nav_plan(view, vw_pos, pos)
+	vw_home_pts = []
+
+# carried or asleep: arms along the body
+func _arms_down() -> void:
+	var to_rig := skel.global_transform.affine_inverse() * global_transform
+	for side: float in [1.0, -1.0]:
+		var end := "l" if side > 0.0 else "r"
+		_ik2("upperarm_" + end, "hand_" + end, to_rig * Vector3(.25 * side, _lie_h + .07, .07), lie_k, to_rig.basis * Vector3(side, .1, 0))
+
+func _hold_post() -> void:
+	var fwd: Vector3 = (skel.global_basis.inverse() * global_basis * Vector3(0, 0, 1)).normalized()
+	var side := Vector3.UP.cross(fwd).normalized()
+	var lean := _post_lean * _post_w
+	for part in [["spine_01", .35], ["spine_02", .35], ["spine_03", .3], ["Head", .9]]: DisCue._rot(self, part[0], side, lean * part[1])
+	if _post_r == Vector3.INF: return
+	if _post_lean > .2: _lean_to({"l": _post_l, "r": _post_r}, _post_w, .32)
+	var to_rig := skel.global_transform.affine_inverse()
+	for end in ["l", "r"]:
+		var goal: Vector3 = _post_l if end == "l" else _post_r
+		if goal == Vector3.INF: continue      # the tray is in it
+		var shoulder := hand_world("upperarm_" + end)
+		goal += (shoulder - goal).normalized() * FINGERS       # the wrist stops short, the fingers are there
+		_ik2("upperarm_" + end, "hand_" + end, to_rig * goal, _post_w, (to_rig.basis * global_basis * Vector3(.55 if end == "l" else -.55, -.8, -.3)).normalized())
+
 func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	cue_t += maxf(gdt, 0.0) / X1_PACE
 	var tgt = Vector3(float(e.x) + 0.5, 0.0, float(e.y) + 0.5)
@@ -1587,10 +1768,12 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if st == "staff_wc": st = str(e.get("wc_phase", st))
 	var v: float = e.get("v", 0.0)
 	var vs = e.get("vs")
+	if _chair_piv != null and not is_same(_chair_ref, vs): _chair_home(gdt)
 	cue_vs = vs
 	var moving = e.get("path") != null and e.path.size() > 0 and v > 0.03 and not e.get("turning", false)
 	if not moving and not e.get("turning", false): _running = false   # a stop ends the run (turning on the spot keeps it)
 	var want_lie = 0.0
+	_bed_on = -1.0
 	var lie_h = 0.61
 	var hs_target = 1.0
 	var show_pill = false
@@ -1603,7 +1786,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	var want_mop = false
 	var want_wrench = false
 	var want_scalpel = false
-	var want_drape = false
+	var drape_k := 0.0         # how far the sheet is spread over him, from the feet up
 	var chair_cushion := Vector3.INF
 	var fixture: Node3D
 	var wc_gesture := st in ["wcL", "wcF", "wcD", "wc4"]
@@ -1624,29 +1807,49 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	var drawing := false
 	seated = vs != null
 	lab_sit = false
+	if st != "treat": _lab_known = false
 	shock_t = maxf(0.0, shock_t - gdt)
-	if st == "dead" and not e.get("transport", {}).get("moving", false):
+	var post = view.bedside.posts.get(e.id) if view and is_staff else null       # his place by a bed (Bedside)
+	var laid = view.bedside.lying.get(e.id) if view and not is_staff else null   # on the operating table, or carried over
+	if laid != null:
+		tgt = laid.pos
+		yaw = laid.yaw
+		want_lie = 1.0
+		lie_h = laid.h
+		lie_direct = true
+		drape_k = laid.sheet
+		spd = .2
+		_seat_w = 0.0
+		if laid.has("up"):     # he sits up, his legs go over the side and he gets off
+			var side: Vector3 = laid.side
+			var edge: Vector3 = laid.pos + side * .30 + Vector3(sin(yaw), 0, cos(yaw)) * .2
+			var r := _on_the_edge(1.0 - laid.up, true, {"yaw": atan2(side.x, side.z), "lie": 0.0}, edge + side * .45, edge, laid.pos, atan2(side.x, side.z), laid.yaw)
+			tgt = r.pos; yaw = r.yaw; anim = r.anim; spd = r.spd; want_lie = r.lie
+			_seat_w = r.w; _seat_h = lie_h - .05
+			seated = true
+	elif st == "dead" and not e.get("transport", {}).get("moving", false) and not (view and view.ambulance_view.rides.has(e.id)):
 		anim = "Death01"
 		if e.get("body") == "carry": tgt.y = 0.95
 		if cur == anim_name("Death01") and ap.current_animation_position >= ap.current_animation_length - 0.08: spd = 0.0
-	elif st == "stretcher" or (st in ["partner_wait", "partner_board"] and e.get("board_on_stretcher")) or (st == "dead" and e.get("transport", {}).get("moving", false)):
+	elif st == "stretcher" or (st in ["partner_wait", "partner_board"] and e.get("board_on_stretcher")) or st == "dead":
 		var bed = view.ambulance_view.rides.get(e.id)
-		tgt = Vector3(bed.pos.x, bed.pos.y, bed.pos.z) if bed else view.ambulance_view.patient_position(sim, e)
-		yaw = bed.yaw if bed else view.ambulance_view.patient_yaw(e)
+		if bed:
+			tgt = AMBULANCE.lying_at(bed)
+			yaw = bed.lie
 		want_lie = 1.0
 		lie_h = 0.79
 		lie_direct = true
 		spd = .2
 		_seat_w = 0.0
 	elif st == "ambulance_walkout":
-		tgt = view.ambulance_view.patient_position(sim, e)
-		yaw = PI
+		tgt = view.ambulance_view.walker_position(sim, e)
+		yaw = _way_yaw(tgt)
 		anim = "Walk"
 		spd = .75
 		_seat_w = 0.0
 	elif st == "partner_board":
-		tgt = view.ambulance_view.patient_position(sim, e)
-		yaw = -PI / 2.0
+		tgt = view.ambulance_view.walker_position(sim, e)
+		yaw = _way_yaw(tgt)
 		anim = "Walk"
 		spd = .88
 	elif not is_staff and st == "queue" and e.dis == "finish_fever" and vs == null and not moving:
@@ -1657,7 +1860,10 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		var T: float = SEAT_T.get(pose, 0.9)
 		var k: float = clampf(float(vs.t) / T, 0.0, 1.0)
 		var sp = vs.get("sp")
+		var first_seen := false
 		if not is_same(vs, _vs_ref):
+			first_seen = vs.ph == "sat"
+			_tuck = 0.0
 			_vs_ref = vs; _vs_from = position - sep_off
 			_seat_entry_blocked = false
 			_chair_pos = _vs_from; _chair_stand = null; _chair_retry = 0.0
@@ -1669,19 +1875,22 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var bk = str(b.t.get("k")) if b else ""
 			if b and (bk.begins_with("bed") or bk == "scanner") and _bed_side(sim, b) != 0:
 				# v43 bed: walk to the bed side, sit on the edge (back to the bed), swing in and lie down; reverse to get up
-				var r = _bed_pose(sim, b, sp, view, gdt)
+				var r = _bed_pose(sim, b, sp, view, gdt, float(e.t) if st == "treat" else 0.0)
 				tgt = r.pos; yaw = r.yaw; anim = r.anim; spd = r.spd; want_lie = r.lie; lie_h = MATT_H.get(bk, .61)
 				_seat_w = r.w; _seat_h = lie_h - .05
 				lie_direct = true
 				if bk == "scanner":
 					# CT table slides into the gantry with the patient (procFx sc46), only while fully lying
 					var fwd = Vector3(sin(b.piv.rotation.y), 0, cos(b.piv.rotation.y))
-					if st == "treat" and vs.ph == "sat" and want_lie >= 1.0:
+					if st == "treat" and vs.ph != "down" and want_lie >= 1.0:
 						if sat0 < 0: sat0 = 0.0
 						sat0 += gdt
-						var kk = ease01(sat0 / 0.9) * ease01((float(e.t) - SEAT_T.lie) / 0.9)
+						var left: float = _bed_left(float(vs.t), float(e.t)) if vs.ph == "up" else _bed_left(0.0, SEAT_T.lie) + maxf(0.0, float(e.t) - SEAT_T.lie) * .6
+						var passed := clampf((sat0 - .4) / maxf(.1, sat0 + left - .9), 0.0, 1.0)
+						var kk = (.4 * ease01(sat0 / .45) + .6 * passed) * ease01(left / .5)
 						tgt -= fwd * SLIDE * kk
 						view.set_room_k(e.get("room"), kk, true)
+						view.scan_line(b.piv, ease01((kk - .3) / .1))
 					else:
 						sat0 = -1.0
 						view.set_room_k(e.get("room"), 0.0, true)
@@ -1715,7 +1924,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var f = Vector3(sin(syaw), 0, cos(syaw))
 			var A = Vector3(float(sp.x) + .5, 0, float(sp.y) + .5)
 			var M = A + f * float(SIT_F.get(sk, .2))
-			if sk == "chair" and not is_staff and st == "treat": chair_cushion = M
+			if sk == "chair" and (is_staff or st == "treat"): chair_cushion = M + f * _tuck
 			var SD = float(STAND_F.get(sk, .65))
 			var Sx = A + f * SD
 			_seat_h = float(SEAT_H.get(sk, .5))
@@ -1736,6 +1945,10 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 				while not _vs_pts.is_empty() and _chair_pos.distance_squared_to(_vs_pts[0]) < .000001:
 					_vs_pts.pop_front()
 				tgt = _chair_pos; yaw = rotation.y; _seat_w = 0.0
+				var back := _pull_back(view, A, f)
+				if back > 0.0 and _chair_k <= 0.0 and _chair_stand != null and _chair_pos.distance_to(A) < 1.4:
+					_pull = move_toward(_pull, back, 1.4 * gdt)
+					_chair_slide(view, vs, A, f, _pull)
 				if not _vs_pts.is_empty():
 					var delta: Vector3 = _vs_pts[0] - _chair_pos
 					var goal_yaw := atan2(delta.x, delta.z)
@@ -1757,7 +1970,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					anim = "Sitting_Enter" if _chair_k > 0.0 else "Walk"
 					spd = _clip_len("Sitting_Enter") / maxf(.2, T * .58) if _chair_k > 0.0 else .5
 					_seat_w = b2
-					_chair_slide(view, vs, A, f, 0.2 * sin(PI * b2))
+					_chair_slide(view, vs, A, f, _pull * (1.0 - b2) if back > 0.0 else 0.2 * sin(PI * b2))
 			elif vs.ph == "up":
 				yaw = syaw
 				if _chair_stand == null:
@@ -1765,11 +1978,23 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					var exit_route := _chair_route(view, A, M, Sx, f)
 					_chair_stand = exit_route.back() if not exit_route.is_empty() else M
 				anim = "Sitting_Exit"; spd = _clip_len("Sitting_Exit") / maxf(.2, T * .8)
+				_tuck = move_toward(_tuck, 0.0, gdt * 1.2)
+				M += f * _tuck
 				tgt = M if k < .3 else M.lerp(_chair_stand, ease01((k - .3) / .45))
 				_seat_w = 1.0 - ease01(k / .75)
 				# 0.9.9: the chair slides back as the patient rises, so they step out in front of it, then it is pushed back in
-				_chair_slide(view, vs, A, f, 0.26 * (ease01(k / .35) if k < .6 else 1.0 - ease01((k - .6) / .4)))
+				var room_back := _pull_back(view, A, f)
+				if room_back > 0.0:
+					_pull = room_back * ease01(k / .5)
+					_chair_slide(view, vs, A, f, _pull - _tuck)
+				else: _chair_slide(view, vs, A, f, 0.26 * (ease01(k / .35) if k < .6 else 1.0 - ease01((k - .6) / .4)) - _tuck)
 			else:
+				if is_staff:
+					var up_to := _to_desk(view, A, f)
+					_tuck = up_to if first_seen else move_toward(_tuck, up_to, gdt * .5)
+					if _tuck > 0.0:
+						_chair_slide(view, vs, A, f, -_tuck)
+						M += f * _tuck
 				tgt = M; yaw = syaw; _seat_w = 1.0
 				anim = _sitting_clip(sim, e, view)
 	elif wc_gesture:
@@ -1871,13 +2096,15 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			if p == null and r.type == "lab":
 				for q in sim.S.pats:
 					if q.get("room") == r.id and q.state == "enter":
-						if vw_goal != "pat": _vw_go_patient(sim, tgt, q, r, view)
-						elif vw_arrived: yaw = lerp_angle(rotation.y, atan2(float(q.x) + .5 - vw_pos.x, float(q.y) + .5 - vw_pos.z), ease_k(gdt, 12.0))
+						if vw_arrived and vw_goal == "pat": vw_arr_t += gdt
+						# and nearer as he leaves the way free behind him
+						if vw_goal != "pat" or vw_arr_t > .25: _vw_go_patient(sim, tgt, q, r, view)
+						if vw_pts.is_empty(): yaw = lerp_angle(rotation.y, atan2(float(q.x) + .5 - vw_pos.x, float(q.y) + .5 - vw_pos.z), ease_k(gdt, 12.0))
 						break
 		var transfer = sim.pat_by_id(e.get("receive_patient")) if float(e.get("receive_until", 0.0)) > sim.S.t else null
 		if p == null and transfer and transfer.get("transport"):
 			var bed = view.ambulance_view.rides.get(transfer.id)
-			var incoming: Vector3 = bed.pos if bed else view.ambulance_view.patient_position(sim, transfer)
+			var incoming: Vector3 = bed.pos if bed else Vector3(float(transfer.x) + .5, 0, float(transfer.y) + .5)
 			var toward: Vector3 = incoming - tgt
 			anim = "Interact" if e.type == "nurse" else "Idle_Talking"
 			if Vector2(toward.x, toward.z).length() > .1: yaw = atan2(toward.x, toward.z)
@@ -1950,6 +2177,15 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 							if vw_goal == "pat" and vw_arrived and vw_face != Vector3.INF:
 								var df = vw_face - (vw_pos if vw_pos != null else tgt)
 								yaw = lerp_angle(rotation.y, atan2(df.x, df.z), ease_k(gdt, 12.0))
+								# a hand on the panel while the table goes in, then he watches
+								vw_arr_t += gdt
+								var gantry = view.machine_of(r.id, ["scanner"])
+								if gantry and vw_pos != null:
+									anim = "Idle"
+									var by: Vector3 = gantry.piv.global_transform.affine_inverse() * vw_pos
+									reach_world = gantry.piv.global_transform * Vector3(signf(by.x) * .53, 1.02, -.49)
+									reach_left = (Basis(Vector3.UP, yaw).inverse() * (reach_world - vw_pos)).x > 0.0
+									reach_w = ease01(vw_arr_t / .4) * (1.0 - ease01((qq - .55) / .05))
 						elif vw_goal == "pat": _vw_go_home(sim, tgt, view)
 				"lab":
 					# 0.9.4: the nurse walks round the counter to the patient's right side, draws blood there, walks back
@@ -1958,23 +2194,34 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 					if pv and qq < .84:
 						if vw_goal != "pat" or (not vw_planned_pv and pv._seat_w > .5): _vw_go_patient(sim, tgt, p, r, view)
 						if vw_goal == "pat" and vw_arrived and vw_planned_pv:
+							if vw_arr_t == 0.0: _draw_from = clampf(qq, .16, .60)
 							vw_arr_t += gdt
-							var hw = pv.hand_world("hand_r")
-							var dh = hw - tgt
-							if vw_pos != null: dh = hw - vw_pos
+							var hurry := .68 / (.84 - _draw_from)       # she came late: the same in the time that is left
+							if _draw_from > .16: qq = .84 - (.84 - qq) * hurry
+							if qq > .1: draw_t += gdt * hurry
+							drawing = true
+							anim = "Idle"
+							var vein: Vector3 = pv.vein()
+							var rack: Vector3 = view.rack_slot(r.id)
+							# to the arm; for the last part to the rack
+							var by_rack := ease01((qq - .60) / .09) if rack != Vector3.INF else 0.0
+							var dh: Vector3 = vein.lerp(rack, by_rack * .5) - (vw_pos if vw_pos != null else tgt) if by_rack > 0.0 else vein - (vw_pos if vw_pos != null else tgt)
 							yaw = lerp_angle(rotation.y, atan2(dh.x, dh.z), ease_k(gdt, 12.0))
-							anim = "Interact"
-							reach_world = hw + Vector3(0, .06, 0)
-							if carried_tray == null:
-								show_tube = vw_arr_t > .5
-								reach_w = ease01(vw_arr_t / .5) * ease01((qq - .14) / .08) * (1.0 - ease01((qq - .74) / .08))
-							else:
-								if qq > .1: draw_t += gdt
-								var back := ease01((qq - .75) / .05)
-								reach_w = ease01((draw_t - .26) / .26) * (1.0 - back)
-								draw_w = ease01(draw_t / .22) * (1.0 - reach_w) * (1.0 - ease01((qq - .81) / .03))
-								show_tube = draw_t > .24 and qq < .81
-								drawing = true
+							var tray_at: Vector3 = carried_tray.global_position + Vector3(0, .05, 0) if carried_tray else to_global(Vector3(-.15, .95, .2))
+							var there := ease01((draw_t - .26) / .5)
+							var along: Vector3 = pv.forearm()
+							tube_axis = Vector3.UP.lerp((along * .92 + Vector3.UP * .42).normalized(), there * (1.0 - by_rack)).normalized()
+							tube_tip = tray_at.lerp(vein, there) + Vector3(0, .07 * sin(there * PI), 0)
+							if by_rack > 0.0: tube_tip = vein.lerp(rack + Vector3(0, .09 * (1.0 - ease01((qq - .69) / .03)), 0), by_rack) + Vector3(0, .08 * sin(by_rack * PI), 0)
+							tube_fill = clampf((qq - .30) / .27, 0.0, 1.0)
+							show_tube = draw_t > .24 and qq < (.73 if rack != Vector3.INF else .81)
+							if rack != Vector3.INF and qq >= .73 and qq < .81 and draw_t > .8: view.rack_put(r.id, p.id)
+							var back := ease01((qq - .735) / .06)
+							var grip: Vector3 = tube_tip + tube_axis * TUBE_GRIP
+							var shoulder: Vector3 = hand_world("upperarm_r")
+							reach_world = grip + (shoulder - grip).normalized() * FINGERS
+							reach_w = ease01((draw_t - .2) / .2) * (1.0 - back)
+							draw_w = ease01(draw_t / .22) * (1.0 - reach_w) * (1.0 - ease01((qq - .81) / .03))
 					elif vw_goal == "pat": _vw_go_home(sim, tgt, view)
 				"ward", "icu", "derma":
 					anim = "Interact" if fmod(qq * 3.0, 1.0) < .35 else "Idle"
@@ -1987,8 +2234,6 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		if r2:
 			var k_room: float = ease01(q2 / .12) * (1.0 - ease01((q2 - .88) / .12))
 			view.set_room_k(r2.par if r2.get("par") else r2.id, k_room, false)
-			if r2.type in ["surgery", "neurosurgery", "transplant"]:
-				want_drape = (lie_k > 0.85 and q2 > 0.08 and q2 < 0.92)
 			match r2.type:
 				"pharmacy":
 					if q2 > .6 and q2 < .92: anim = "Interact"
@@ -2053,7 +2298,9 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 						_seat_w = 1.0 - ease01((q2 - .9) / .1); anim = "Sitting_Exit"; spd = 1.3
 					else:
 						_seat_w = 1.0; anim = "Sitting_Idle"
-						reach_r = Vector3(-0.1, 0.92, 0.62); reach_w = ease01((q2 - .14) / .08) * (1.0 - ease01((q2 - .82) / .06))
+						if view and not _lab_known: _lab_arm = lab_side(view, e); _lab_known = true
+						reach_left = _lab_arm < 0.0
+						reach_r = Vector3(-.1 * _lab_arm, 0.92, 0.62); reach_w = ease01((q2 - .14) / .08) * (1.0 - ease01((q2 - .82) / .06))
 					tgt += fl * (float(SIT_F.stool) * _seat_w)
 				"reception":
 					# ticket hand-off: reach over the counter at q .45-.7, ticket in hand afterwards
@@ -2106,7 +2353,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		gy_want = clampf((_seat_h + .08 - ty) * _seat_w, -.3, .3)
 	_gy = lerpf(_gy, gy_want, ease_k(gdt, 12.7))
 	_lie_h = lie_h
-	if lie_k > 0.001:
+	if lie_k > 0.001 or _bed_on > 0.0:
 		model.rotation.x = -lie_k * PI / 2.0
 		_place_lying()
 	else:
@@ -2137,8 +2384,13 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		if vs == null: anim = "Idle_Talking"
 		elif vs.ph == "sat" and vs.pose == "sit": anim = "Sitting_Talking"
 	var ride = view.ambulance_view.ride_of(e) if view and is_staff and st.begins_with("stretcher_") else null
+	if post != null: ride = null
 	pushing = ride != null and ride.held and st != "stretcher_pickup"
 	at_handles = false
+	if pushing:
+		tgt = view.ambulance_view.behind(ride)
+		yaw = ride.yaw
+		anim = "Walk" if absf(ride.go.speed) > .02 or absf(angle_difference(rotation.y, yaw)) > .01 else "Idle"
 	var to_handles: bool = ride != null and not pushing and (st != "stretcher_pickup" or e.path.size() <= 3)
 	if to_handles:
 		tgt = view.ambulance_view.behind(ride)
@@ -2152,8 +2404,9 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	elif _rounds_bed:   # taken, or the transfer was called off on the way
 		_keep_off = Vector2i.MIN
 		_rounds_bed = false
+	if not to_handles: _to_gate = false
 	# view-side: a walking body stops at the edge of solid furniture instead of walking through it
-	if vs == null and lie_k < 0.05 and vw_pos == null and view and st not in ["dead", "ambulance_walkout", "stretcher"]:
+	if vs == null and lie_k < 0.05 and vw_pos == null and view and not pushing and not _to_gate and st not in ["dead", "ambulance_walkout", "stretcher"]:
 		var tx = int(floor(tgt.x)); var tz = int(floor(tgt.z))
 		var it = view.item_at_tile(tx, tz)
 		var bad = it != null and not it.get("soft") and str(it.k) != "plant"
@@ -2164,6 +2417,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			if anim == "Walk" or anim == "Walk_Formal": anim = "Idle"
 		else:
 			_last_free = tgt
+	if post != null: _go_to_post(post.pos, tgt, view)
+	elif vw_goal == "post": _vw_go_home(sim, tgt, view)
 	if vw_pos != null:
 		if vw_goal == "pat" and not (is_staff and (st == "work" or st == "idle")): _vw_go_home(sim, tgt, view)
 		var mv = _vw_step(gdt, view)
@@ -2180,6 +2435,25 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			vw_pos = null; vw_goal = ""
 			_keep_off = Vector2i.MIN
 		if vw_pos != null: tgt = vw_pos
+	_post_back = false
+	_post_on = post != null and vw_goal == "post" and vw_arrived and vw_pos.distance_to(post.pos) < POST_NEAR
+	if _post_on:
+		# there: small steps with him, eyes on what he does
+		var last: Vector3 = vw_pos
+		vw_pos = vw_pos.move_toward(post.pos, 1.6 * gdt)
+		tgt = vw_pos
+		var see: Vector3 = post.look - tgt
+		yaw = lerp_angle(rotation.y, atan2(see.x, see.z), ease_k(gdt, 12.0))
+		anim = "Walk" if last.distance_to(vw_pos) > .25 * gdt else "Idle"
+		_post_back = (vw_pos - last).dot(Vector3(sin(yaw), 0, cos(yaw))) < -.3 * gdt
+		reach_w = 0.0
+		clip_w = 1.0 if post.tool == "clip" else 0.0
+		if post.r != Vector3.INF: _post_l = post.l; _post_r = post.r
+		_post_lean = post.lean
+		_post_exit = post.get("exit", Vector3.INF)
+		want_scalpel = post.tool in ["scalpel", "tray"]
+	elif post != null: want_scalpel = false
+	_post_w = move_toward(_post_w, float(post.w) if _post_on else 0.0, gdt * 3.5)
 	# 0.9.7: reception overflow waits outside the entrance as a loose group, not a row on the facade line
 	var lw = Vector3.ZERO
 	if not is_staff and vs == null and st == "queue" and e.get("wsp") != null and float(e.y) >= float(sim.S.h - 1) - 0.01 \
@@ -2206,13 +2480,32 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		nav_pos = tgt
 		nav_pts.clear()
 		nav_replan = 0.0
+	elif pushing:
+		nav_pos = tgt
+		nav_pts.clear()
+		nav_replan = 0.0
+	elif to_handles and view.nav_blocked(floori(tgt.x), floori(tgt.z)) and (_to_gate or _tile_at(position).distance_to(_tile_at(ride.pos)) < 3.2):
+		# he takes it in the street, where there is no floor to walk on: out through the gate and round it
+		tgt = _gate_step(view, ride, tgt, gdt)
+		if tgt.distance_to(view.ambulance_view.behind(ride)) < .06:
+			yaw = ride.yaw
+			anim = "Walk" if absf(angle_difference(rotation.y, yaw)) > .08 else "Idle"
+			at_handles = anim == "Idle"
+		else:
+			yaw = _way_yaw(tgt)
+			anim = "Walk"; spd = 1.0
+		if st != "stretcher_pickup":
+			ride.wait += gdt
+			if at_handles or ride.wait > AMBULANCE.GRIP_WAIT: AMBULANCE.grab(ride)
+		nav_pos = tgt
+		nav_pts.clear()
+		nav_replan = 0.0
 	elif vs == null and not wc_gesture and lie_k < 0.05 and vw_pos == null and st not in ["dead", "ambulance_walkout", "stretcher", "partner_board"] and view and e.get("body") == null:
 		var normal_walk: bool = st != "treat" and not e.get("oa") and not e.get("wash")
 		var from: Vector3 = nav_pos if nav_pos != null else position - sep_off
 		var ahead := _ahead_of_sim(sim, e, from) if ride == null else Vector3.INF
 		var leads := ahead.is_finite()
 		var pace := LEAD_PACE if leads else 0.0
-		if pushing: pace = maxf(.8, v) + clampf(from.distance_to(tgt) - .05, 0.0, .6)
 		var np = _nav(sim, view, ahead if leads else tgt, gdt, normal_walk, v if follow_body and moving else 0.0, pace)
 		var step: float = Vector2(np.x - from.x, np.z - from.z).length()
 		if normal_walk and not is_inf(_nav_yaw):
@@ -2276,11 +2569,11 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if show_tube or tube: _tube().visible = show_tube
 	if want_wrench or wrench_prop != null: _wrench().visible = want_wrench
 	if want_scalpel or scalpel_prop != null: _scalpel().visible = want_scalpel
-	if want_drape or surg_drape_node != null:
+	if drape_k > .01 or surg_drape_node != null:
 		var dr_n: Node3D = _surg_drape()
-		dr_n.visible = want_drape and lie_k > 0.5
-		if dr_n.visible:
-			dr_n.position = Vector3(0.0, _lie_h + 0.135, -0.04)
+		dr_n.visible = drape_k > .01 and lie_k > 0.5
+		if dr_n.visible: Bedside.spread(dr_n, drape_k, _lie_h, model.scale.y)
+	if drape_k > .5 or sleep_mask != null: _sleep_mask().visible = drape_k > .5
 	if is_staff:
 		set_isolation_gear(Sim.Enteric.protected_worker(sim, e))
 		var duty = sim.room_by_id(e.get("room"))
@@ -2323,6 +2616,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if carried_tray: anim = _desk_step(anim, gdt, moving or st != "work" or vs != null)
 	if desk_t >= 0.0: spd = 1.0
 	if not drawing: draw_t = 0.0
+	if _post_back or pushing and ride.go.gear < 0.0 and anim == "Walk": spd = -spd    # backwards, pulling it after him
 	play(anim, spd, .25 if has_previous_pose else 0.)
 	push_w = move_toward(push_w, 1.0 if pushing or at_handles else 0.0, gdt * 5.0)
 	_run_w = move_toward(_run_w, 1.0 if cur == "Jog_Fwd" else 0.0, gdt * 5.0)
@@ -2331,9 +2625,9 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		chart_rest = move_toward(chart_rest, 1. if cur in ["Idle", "Idle_Loop"] and not seated and not want_mop else 0., gdt * 3.)
 	if carried_tray:
 		var on_break: bool = st in ["torest", "rest", "tocoffee", "coffee"]
-		var tray_ok: bool = not on_break and not seated and not lab_sit and not want_mop and lie_k < .05 and not want_mask and not show_pill and not show_tube and clip_w <= .01 and reach_w <= .01 and (cur in [anim_name("Walk"), anim_name("Idle"), anim_name("Idle_Loop"), anim_name("Idle_Talking")])
+		var tray_ok: bool = not on_break and not seated and not lab_sit and not want_mop and lie_k < .05 and not want_mask and not show_pill and not show_tube and clip_w <= .01 and reach_w <= .01 and _post_w <= .01 and (cur in [anim_name("Walk"), anim_name("Idle"), anim_name("Idle_Loop"), anim_name("Idle_Talking")])
 		if tray_desk != null: tray_ok = false
-		elif drawing or desk_t >= 0.0: tray_ok = true
+		elif drawing or desk_t >= 0.0 or _post_on and post.tool == "tray": tray_ok = true
 		tray_rest = move_toward(tray_rest, 1. if tray_ok else 0., gdt * 4.5)
 	var is_sit_talk: bool = seated and _seat_w > 0.6 and cur == anim_name("Sitting_Talking")
 	talk_sit_w = move_toward(talk_sit_w, 1.0 if is_sit_talk else 0.0, gdt * 4.5)
@@ -2346,7 +2640,13 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		acc = 0.0
 		if not rot_saved.is_empty() or not cue.is_empty() or stoop != 0.0 or shape != Vector3.ONE or head_k != 1.0 or retch_t > 0.0:
 			DisCue.pose(self)
-		if lie_k > 0.001: _straighten_legs(lie_k)
+		if _bed_on >= 0.0:
+			_straighten_legs(maxf(0.0, lie_k - _bed_lift), _bed_knee)
+			_place_lying()
+			if _bed_prop > .01: _prop_up(_bed_prop)
+		elif lie_k > 0.001:
+			_straighten_legs(lie_k, lie_k)
+			if laid != null and not laid.has("up") or st in ["stretcher", "dead"]: _arms_down()
 		elif _seat_w > 0.6 and cur in [anim_name("Sitting_Idle"), anim_name("Sitting_Talking")] and reach_w < 0.01:
 			_sit_tweak(ease01((_seat_w - 0.6) / 0.4), sim, e, view)
 		if footing and cur in [anim_name("Sitting_Idle"), anim_name("Sitting_Talking")] and _seat_w >= .98:
@@ -2375,7 +2675,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var local_to_rig2 := skel.global_transform.affine_inverse() * global_transform
 			_ik2("upperarm_l", "hand_l", local_to_rig2 * Vector3(.175, .975, .185), tray_rest * .88,
 				local_to_rig2.basis * Vector3(.18, -.55, -.65))
-			if not moving and cur in [anim_name("Idle"), anim_name("Idle_Loop")]:
+			if not moving and _post_w < .5 and cur in [anim_name("Idle"), anim_name("Idle_Loop")]:
 				_ik2("upperarm_r", "hand_r", local_to_rig2 * Vector3(-.215, .855, .03), tray_rest * .68,
 					local_to_rig2.basis * Vector3(-.48, -.45, -.64))
 		if desk_t >= 0.0 or draw_w > .01:
@@ -2388,13 +2688,16 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 				if desk_done == 1: other = (DESK_SPOT + Vector3(-.19, .07, .02)).lerp(Vector3(-.17, 1.02, .27), ease01((desk_t - DESK_TOUCH - .04) / .24))
 				_ik2("upperarm_r", "hand_r", to_rig * other, ease01(desk_t / .2) * (1.0 - ease01((desk_t - .6) / (DESK_TIME - .6))), to_rig.basis * Vector3(-.5, -.5, -.4))
 			if draw_w > .01: _ik2("upperarm_r", "hand_r", to_rig * (carried_tray.position + Vector3(-.10, .06, .02)), draw_w, to_rig.basis * Vector3(-.5, -.5, -.4))
+		if _post_w > .01: _hold_post()
 		if push_w > .01:
-			var grip: Vector3 = AMBULANCE.HANDLE + Vector3(0, 0, AMBULANCE.GRIP_GAP)
-			_reach("upperarm_l", "hand_l", to_global(grip), push_w)
-			_reach("upperarm_r", "hand_r", to_global(grip * Vector3(-1, 1, 1)), push_w)
+			if ride and (pushing or at_handles): _grips = AMBULANCE.handles(ride)
+			if _grips.size() == 2:
+				_reach("upperarm_l", "hand_l", _grips[0], push_w)
+				_reach("upperarm_r", "hand_r", _grips[1], push_w)
 		if reach_w > 0.01:
 			var tw = reach_world if reach_world != Vector3.INF else (global_transform * reach_r if reach_r != Vector3.INF else Vector3.INF)
 			if tw != Vector3.INF:
+				if drawing: _lean_to({"r": tw}, reach_w, .6)
 				if reach_left: _reach("upperarm_l", "hand_l", tw, reach_w)
 				else: _reach("upperarm_r", "hand_r", tw, reach_w)
 			if wash_second_hand != Vector3.INF:
@@ -2408,12 +2711,13 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 			var side2 = global_basis * Vector3(sgn, 0, 0)
 			var pole = skel.global_basis.inverse() * (Vector3(0, -1, 0) - fwd2 * 0.4 + side2 * 0.5)
 			_ik2("upperarm_" + o, "hand_" + o, skel.global_transform.affine_inverse() * cw, clip_w, pole)
-	if lie_k > 0.001: _place_lying()
-	if chair_cushion != Vector3.INF and _seat_w > .80:
-		_align_plain_chair(chair_cushion, ease01((_seat_w - .8) / .2))
+	if tube and tube.visible: _hold_tube()
+	if lie_k > 0.001 or _bed_on > 0.0: _place_lying()
+	if chair_cushion != Vector3.INF and _seat_w > .45:     # from half-way down: later his back would go into the chair's
+		_align_plain_chair(chair_cushion, ease01((_seat_w - .45) / .35))
 	if footing: footing.place(self, refresh_pose, gdt)
 	if carried_chart:
-		carried_chart.visible = not seated and not want_mop and not want_mask and clip_w <= .01 and reach_w <= .01 and cur in ["Walk", "Idle", "Idle_Loop"]
+		carried_chart.visible = not seated and not want_mop and not want_mask and clip_w <= .01 and reach_w <= .01 and _post_w <= .01 and cur in ["Walk", "Idle", "Idle_Loop"]
 	if carried_tray:
 		carried_tray.visible = tray_rest > .45 or tray_desk != null
 		if tray_desk != null: carried_tray.global_transform = tray_desk
@@ -2431,7 +2735,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		skel.set_bone_pose_scale(head_idx, Vector3(hk2 / shape.x, hk2, hk2 / shape.z))
 	if cue.has("story_time") and refresh_pose: DisCue.StorySymptoms.after_pose(self)
 	badge_tick(st != "dead", cam_zoom, gdt)
-	var show_cap = bubble_only if (bubble_only and st != "dead") else (speech if st not in ["enter", "treat", "dead", "escort", "crisis"] else null)
+	var show_cap = post.say if post != null else bubble_only if (bubble_only and st != "dead") else (speech if st not in ["enter", "treat", "dead", "escort", "crisis"] else null)
 	_sync_break_caption(null if st == "tryst" else show_cap, cam_zoom)
 	_hose(hose_to, dis_k == "moonboots")
 
@@ -2741,20 +3045,23 @@ func _scalpel() -> Node3D:
 
 func _surg_drape() -> Node3D:
 	if surg_drape_node == null:
-		surg_drape_node = Node3D.new()
-		var sheet := Geo.mat(Color("#4ca088"), 0.78)
-		var trim := Geo.mat(Color("#dceee7"), 0.74)
-		var patch := Geo.mat(Color("#2e7360"), 0.80)
-		var m_s := Geo.box(surg_drape_node, Vector3(0.54, 0.085, 0.86), sheet, Vector3.ZERO, 0.025)
-		m_s.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var m_t := Geo.box(surg_drape_node, Vector3(0.56, 0.022, 0.075), trim, Vector3(0.0, 0.045, 0.40), 0.008)
-		m_t.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		var m_p := Geo.box(surg_drape_node, Vector3(0.22, 0.014, 0.26), patch, Vector3(0.0, 0.048, -0.05), 0.006)
-		m_p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		PropBake.bake(surg_drape_node)
+		surg_drape_node = Bedside.drape()
 		add_child(surg_drape_node)
 		surg_drape_node.visible = false
 	return surg_drape_node
+# the mask he breathes through while he sleeps
+func _sleep_mask() -> Node3D:
+	if sleep_mask == null:
+		sleep_mask = Node3D.new()
+		var clear := Geo.mat(Color("#bfe6ec"), .25)
+		var rim := Geo.mat(Color("#4aa7b5"), .6)
+		Geo.box(sleep_mask, Vector3(.10, .095, .05), clear, Vector3(0, .055, .125), .024)
+		Geo.box(sleep_mask, Vector3(.115, .11, .016), rim, Vector3(0, .055, .102), .008)
+		Geo.box(sleep_mask, Vector3(.032, .032, .05), rim, Vector3(0, .045, .165), .010)
+		Geo.box(sleep_mask, Vector3(.205, .014, .13), rim, Vector3(0, .062, .04), .006)
+		attach_prop("sleep_mask", sleep_mask, "Head", Vector3.ZERO)
+	return sleep_mask
+var sleep_mask: Node3D
 # which way the counter is from her place, INF if there is none beside it
 func _desk_yaw(view, at: Vector3) -> float:
 	if view == null: return INF
@@ -2800,19 +3107,77 @@ func _desk_step(anim: String, gdt: float, leaves: bool) -> String:
 		return anim
 	return "PickUp_Table"
 
+# The test tube stands on its own tip at the vein, then in the rack; the hand goes to it, not it with the hand.
+const TUBE_GRIP := .085      # m from its tip to where she holds it
+const FINGERS := .065        # m from the wrist to her fingertips
+var tube_tip := Vector3.ZERO
+var tube_axis := Vector3.UP
+var tube_fill := 0.0
 func _tube() -> Node3D:
 	if tube == null:
-		tube = Node3D.new()
-		Geo.box(tube, Vector3(.025, .1, .025), Geo.mat(Color("#c81e2a"), .3), Vector3.ZERO, .008)
-		Geo.box(tube, Vector3(.03, .025, .03), Geo.mat(Color("#7a2be0"), .5), Vector3(0, .06, 0), .006)
-		attach_prop("tube", tube, "hand_r", Vector3(0, .08, .03))
+		tube = blood_tube(true)
+		tube.top_level = true
+		add_child(tube)
 		tube.visible = false
 	return tube
+
+static func blood_tube(needle := false) -> Node3D:
+	var n := Node3D.new()
+	var glass := Geo.cyl(n, .012, .012, .085, Geo.mat(Color("#e8f1f2"), .15), Vector3(0, .058, 0), 8)
+	glass.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var blood := Geo.cyl(n, .0135, .0135, .062, Geo.mat(Color("#b3121f"), .25), Vector3(0, .05, 0), 8)
+	blood.name = "Blood"
+	Geo.cyl(n, .016, .016, .024, Geo.mat(Color("#7a2be0"), .5), Vector3(0, .108, 0), 8)
+	if needle: Geo.cyl(n, .003, .003, .02, Geo.mat(Color("#c9d2d6"), .2, .8), Vector3(0, .006, 0), 6).name = "Needle"
+	return n
+
+# held by the fingers: where they really are, whatever the arm could reach
+func _hold_tube() -> void:
+	var wrist := hand_world("hand_r")
+	var fingers := wrist + (wrist - hand_world("lowerarm_r")).normalized() * FINGERS
+	var side := tube_axis.cross(Vector3.FORWARD if absf(tube_axis.z) < .9 else Vector3.RIGHT).normalized()
+	tube.global_transform = Transform3D(Basis(side, tube_axis, side.cross(tube_axis)), fingers - tube_axis * TUBE_GRIP)
+	var blood: Node3D = tube.get_node("Blood")
+	blood.visible = tube_fill > .03
+	blood.scale.y = maxf(.03, tube_fill)
+	blood.position.y = .019 + .031 * tube_fill
+
+# the inside of his elbow, on the counter, and which way the forearm points
+func vein() -> Vector3:
+	return hand_world("lowerarm" + _lab_hand()).lerp(hand_world("hand" + _lab_hand()), .3) + Vector3(0, .035, 0)
+
+func forearm() -> Vector3:
+	return (hand_world("hand" + _lab_hand()) - hand_world("lowerarm" + _lab_hand())).normalized()
+
+func _lab_hand() -> String: return "_r" if _lab_arm > 0.0 else "_l"
 
 func hand_world(b: String) -> Vector3:
 	var i = skel.find_bone(b) if skel else -1
 	if i < 0: return global_position + Vector3(0, 1.0, 0)
 	return skel.global_transform * skel.get_bone_global_pose(i).origin
+
+# As far as his arms are too short for what his hands are to do, he bends down to it; at most by `most` rad.
+func _lean_to(goals: Dictionary, w: float, most: float) -> void:
+	var bent := 0.0
+	for turn in 3:
+		var short := 0.0
+		var dir := Vector3.ZERO
+		for end: String in goals:
+			var shoulder := hand_world("upperarm_" + end)
+			var elbow := hand_world("lowerarm_" + end)
+			var arm := shoulder.distance_to(elbow) + elbow.distance_to(hand_world("hand_" + end))
+			var goal: Vector3 = goals[end]
+			var lacks := shoulder.distance_to(goal) - arm * .985
+			if goal == Vector3.INF or lacks <= short: continue
+			short = lacks
+			dir = (goal - shoulder) * Vector3(1, 0, 1)
+		if short < .004 or dir.length() < .05: return
+		var up := maxf(.25, hand_world("upperarm_r").y - hand_world("spine_01").y)
+		var more := minf(short / up, most - bent)
+		if more <= 0.0: return
+		bent += more
+		var axis := (skel.global_basis.inverse() * Vector3.UP.cross(dir.normalized())).normalized()
+		for part in [["spine_01", .35], ["spine_02", .35], ["spine_03", .3]]: DisCue._rot(self, part[0], axis, more * part[1] * w)
 
 # two-step aim: upper arm, then forearm, point at a world target (weight w) -> arm reaches out straight
 func _reach(upper: String, hand: String, target: Vector3, w: float) -> void:

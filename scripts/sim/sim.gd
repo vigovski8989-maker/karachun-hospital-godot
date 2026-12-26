@@ -593,6 +593,7 @@ func patient_rooms(p) -> Array:
 	return super.patient_rooms(p)
 
 func _call_patient(p, room) -> bool:
+	if Transport.to_bed and room.busy == null and Transport.expected(self, room, p): return false
 	if room.type == Enteric.WING and Enteric.sick(p) and not Enteric.state(self).get("ready", false):
 		if Enteric.waiting_for_medicine(self, p): return false
 		if room.queue.size() > 1 and room.queue[0] != p.id:
