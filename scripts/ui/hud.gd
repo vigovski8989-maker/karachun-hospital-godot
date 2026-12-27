@@ -1395,7 +1395,9 @@ func _tick_queue_markers(dt: float) -> void:
 		if not available.has_point(point): continue
 		var marker := _queue_buttons[occupied.size()]
 		var badge := "badge_warn" if alert.severity == "critical" else ("badge_delay" if alert.severity == "delay" else "badge")
-		UIKit.style_btn(marker, badge)
+		if marker.get_meta("badge", "") != badge:     # half a millisecond each time
+			marker.set_meta("badge", badge)
+			UIKit.style_btn(marker, badge)
 		var high_view: bool = game.cam != null and game.cam.zoom > 42.0
 		marker.text = ("👥 %d" % int(alert.waiting)) if high_view else ("Ждут %d" % int(alert.waiting))
 		marker.tooltip_text = sim.drm(room.type).name + " · Ждут %d · %s" % [int(alert.waiting), str(alert.label)]

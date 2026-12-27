@@ -44,6 +44,7 @@ const RoomStage = preload("res://scripts/view/room_stage_fx.gd")
 var _room_fx_pending := {}
 var _room_fx := {}
 var _lamp_budget := 0
+var _lamp_level := 1.0
 var _lamp_focus := Vector3.INF
 var _lamp_zoom := 0.0
 var ambulance_view: Node3D
@@ -251,6 +252,12 @@ func set_interior_light_budget(count: int) -> void:
 	_lamp_focus = Vector3.INF
 	_sync_interior_lamps()
 
+func set_lamp_level(level: float) -> void:
+	if level == _lamp_level: return
+	_lamp_level = level
+	_lamp_focus = Vector3.INF
+	_sync_interior_lamps()
+
 func _sync_interior_lamps() -> void:
 	if wb == null or wb.interior_lights.is_empty() or cam == null: return
 	var point: Vector3 = cam.get_focus()
@@ -261,7 +268,9 @@ func _sync_interior_lamps() -> void:
 	lamps.sort_custom(func(a: SpotLight3D, b: SpotLight3D): return a.position.distance_squared_to(point) < b.position.distance_squared_to(point))
 	for i in lamps.size():
 		var lamp: SpotLight3D = lamps[i]
-		lamp.visible = i < _lamp_budget and lamp.position.distance_squared_to(point) < pow(cam.size + 6.0, 2)
+		if not lamp.has_meta("full"): lamp.set_meta("full", lamp.light_energy)
+		lamp.light_energy = float(lamp.get_meta("full")) * _lamp_level
+		lamp.visible = _lamp_level > 0.0 and i < _lamp_budget and lamp.position.distance_squared_to(point) < pow(cam.size + 6.0, 2)
 
 func reset_level() -> void:
 	_room_fx_pending.clear()
@@ -1053,9 +1062,27 @@ func _queue_prewarm() -> void:
 	_prewarm.clear()
 	if sim == null or sim.S.is_empty(): return
 	_queue_staff_looks()
+	_models_ahead = PATIENT_GLB.values() if load_ahead else []
 	for e in sim.S.pats:
 		_prewarm.append([e, false])
 	for dis in sim.L().diseases: StatusBubbles.badge(DisCue.icon(dis))
+
+# The twelve patient models are read from storage by a background thread, one after another, once the level is up.
+# Met for the first time in the middle of play, each of them used to stop the picture for 25-130 ms.
+var load_ahead := DisplayServer.get_name() != "headless"
+var _models_ahead: Array = []
+var _model_coming := ""
+func _load_models_ahead() -> void:
+	if _model_coming != "":
+		if ResourceLoader.load_threaded_get_status(_model_coming) == ResourceLoader.THREAD_LOAD_IN_PROGRESS: return
+		var scene := ResourceLoader.load_threaded_get(_model_coming) as PackedScene
+		if scene != null and not CharPuppet._scenes.has(_model_coming): CharPuppet._scenes[_model_coming] = scene
+		_model_coming = ""
+	while not _models_ahead.is_empty():
+		var path := "res://assets/chars/%s.glb" % _models_ahead.pop_front()
+		if CharPuppet._scenes.has(path): continue
+		if ResourceLoader.load_threaded_request(path) == OK: _model_coming = path
+		return
 
 func _queue_staff_looks() -> void:
 	_staff_count_seen = sim.S.staff.size()
@@ -1080,6 +1107,7 @@ func _sync_chars(gdt: float) -> void:
 	if not audit_all:
 		if sim.S.staff.size() != _staff_count_seen: _queue_staff_looks()
 		if not _prewarm.is_empty(): _prewarm_step()
+		elif _model_coming != "" or not _models_ahead.is_empty(): _load_models_ahead()
 	var seen = {}
 	var focus = Vector3.ZERO
 	if cam and cam.has_method("get_focus"): focus = cam.get_focus()

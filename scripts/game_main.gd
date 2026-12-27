@@ -135,6 +135,7 @@ func _ready() -> void:
 	cl.add_child(hud)
 	cam.hud = hud
 	set_gfx(gfx, false)
+	get_viewport().size_changed.connect(_fit_3d_scale)
 	_parse_args()
 	apply_frame_cap()
 	_apply_perf_overlay()
@@ -361,6 +362,14 @@ func _env() -> void:
 
 const GFX_ANIM_STEP := {"high": 3, "medium": 4, "low": 6}
 const CPU_RELIEF_ANIM_STEP := 8
+# On phones with 1440 pixels across the 3D picture is drawn with 1080 and stretched; the interface keeps every pixel.
+# There the graphics chip spends a third less on a frame, and signs and marks look the same. "high" is never cut.
+const SHARP_SIDE := 1080.0
+var _gfx_scale := 1.0
+func _fit_3d_scale() -> void:
+	var win := get_window().size
+	var cap := 1.0 if gfx == "high" else minf(1.0, SHARP_SIDE / maxf(1.0, minf(win.x, win.y)))
+	get_viewport().scaling_3d_scale = minf(_gfx_scale, cap)
 
 func set_gfx(q: String, persist := true) -> void:
 	if q not in ["low", "medium", "high"]: q = "medium"
@@ -372,7 +381,7 @@ func set_gfx(q: String, persist := true) -> void:
 		"low":
 			shadow_atlas = 2048
 			sun.shadow_enabled = false
-			vp.scaling_3d_scale = 0.85
+			_gfx_scale = 0.85
 			vp.msaa_3d = Viewport.MSAA_DISABLED
 			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 			env.environment.glow_enabled = false
@@ -381,7 +390,7 @@ func set_gfx(q: String, persist := true) -> void:
 			shadow_atlas = 4096
 			sun.shadow_enabled = true
 			sun.directional_shadow_max_distance = 80.0
-			vp.scaling_3d_scale = 1.0
+			_gfx_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_2X
 			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED   # FXAA on top of MSAA only blurred textures and signs
 			env.environment.glow_enabled = false
@@ -390,15 +399,17 @@ func set_gfx(q: String, persist := true) -> void:
 			shadow_atlas = 4096
 			sun.shadow_enabled = true
 			sun.directional_shadow_max_distance = 90.0
-			vp.scaling_3d_scale = 1.0
+			_gfx_scale = 1.0
 			vp.msaa_3d = Viewport.MSAA_4X
 			vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 			env.environment.glow_enabled = false
+	_fit_3d_scale()
 	RenderingServer.directional_shadow_atlas_set_size(shadow_atlas, true)
 	# without sun shadows: blobs under characters and darker contact shading under furniture and along walls
 	view.set_ground_blobs(not sun.shadow_enabled)
 	WorldBuild.InteriorArt.contact_finish().set_shader_parameter("gain", 1.0 if sun.shadow_enabled else 1.7)
 	view.set_interior_light_budget(interior_lamps)
+	view.set_lamp_level(_lamp_level())
 	view.distant_animation_step = GFX_ANIM_STEP[q]
 	view.cpu_relief = false
 	if persist:
@@ -633,6 +644,12 @@ const DAY_COLOR := Color("#ffecc9")
 const DAY_SATURATION := 1.22
 const NIGHT_COLOR := Color("#c3cdec")
 const NIGHT_SATURATION := .92     # with the colours of the day the hall is bright blue at night
+# Room lamps on "medium" light up towards the evening: by day the sun drowns them, yet they are a quarter of the work
+# of the graphics chip. "high" keeps them on round the clock.
+var _dark := 0.0      # 0 by day, 1 at night
+func _lamp_level() -> float:
+	return 1.0 if gfx == "high" else snappedf(smoothstep(0.0, .35, _dark), .02)
+
 func _update_lighting() -> void:
 	if sun == null or env == null or env.environment == null: return
 	var surroundings := env.environment
@@ -648,10 +665,14 @@ func _update_lighting() -> void:
 		surroundings.adjustment_saturation = DAY_SATURATION
 		surroundings.ambient_light_energy = 0.34
 		surroundings.background_color = ClinicBiomes.ground_color(sim) if (sim and not sim.S.is_empty()) else Color("#427435")
+		_dark = 0.0
+		view.set_lamp_level(_lamp_level())
 		return
 	if sim.S.is_empty(): return
 	var hour := Sim.Duty.hour(sim)
 	var dark := maxf(1.0 - smoothstep(5.0, 8.0, hour), smoothstep(19.0, 23.0, hour))
+	_dark = dark
+	view.set_lamp_level(_lamp_level())
 	var twilight := sin(dark * PI)
 	var color := DAY_COLOR.lerp(Color("#ffc088"), twilight * .67)
 	sun.light_energy = lerpf(DAY_SUN, .40, dark)

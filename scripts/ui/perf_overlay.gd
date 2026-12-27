@@ -105,9 +105,9 @@ func _text() -> String:
 		lines.append("рендер ЦП %.1f · ГП %s мс" % [_last.rcpu, gpu])
 	var draws := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 	var tris := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME)
-	var ram := OS.get_static_memory_usage() / 1048576
+	var ram := OS.get_static_memory_usage() / 1048576     # release builds do not count it
 	var vram := int(Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED)) / 1048576
-	lines.append("вызовы %d · треуг. %dк · ОЗУ %d · видео %d МБ" % [draws, tris / 1000, ram, vram])
+	lines.append("вызовы %d · треуг. %dк · ОЗУ %s · видео %d МБ" % [draws, tris / 1000, str(ram) if ram > 0 else "н/д", vram])
 	var vp := get_viewport()
 	var px := Vector2i(vp.get_visible_rect().size * vp.get_final_transform().get_scale()) if vp else Vector2i.ZERO
 	var people: int = game.view.puppets.size() if game.view else 0

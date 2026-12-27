@@ -9,6 +9,7 @@ func _run() -> void:
 	_check_sound_sources()
 	_check_adaptation()
 	await _check_hints()
+	await _check_phone_picture()
 	print("RADIO_AND_QUALITY_CHECK: ", "OK" if failures == 0 else failures)
 	quit(failures)
 
@@ -68,6 +69,55 @@ func _check_adaptation() -> void:
 	check(q == "low" and not gpu_side.cpu_bound, "slow frames spent on the GPU still drop one preset")
 	for i in roundi(60.0 * 6.0): cpu_side.sample(1.0 / 60.0, "medium", "medium", 8.0, 6.0)
 	check(not cpu_side.cpu_bound, "a fast interval ends the CPU relief")
+
+# What a phone with 1440 pixels across draws, when its lamps burn, and that the patient models are read beforehand
+func _check_phone_picture() -> void:
+	var game := GameMain.new()
+	root.add_child(game)
+	game.set_process(false)
+	game.start_level(4, false)
+	await process_frame
+	var usual := root.size
+	for row in [[Vector2i(540, 1200), 1.0, .85, 1.0], [Vector2i(1080, 2400), 1.0, .85, 1.0], [Vector2i(1440, 3200), .75, .75, 1.0], [Vector2i(3200, 1440), .75, .75, 1.0]]:
+		root.size = row[0]
+		await process_frame
+		var got := []
+		for q in ["medium", "low", "high"]:
+			game.set_gfx(q, false)
+			got.append(root.scaling_3d_scale)
+		check(is_equal_approx(got[0], row[1]) and is_equal_approx(got[1], row[2]) and is_equal_approx(got[2], row[3]), "3D pixels at %s: %s" % [row[0], got])
+	game.set_gfx("medium", false)
+	root.size = Vector2i(1080, 2400)
+	await process_frame
+	check(is_equal_approx(root.scaling_3d_scale, 1.0), "a turned or resized window fits the 3D picture anew")
+	root.size = usual
+	for type in ["gp", "ward", "pharmacy", "toilet"]: build(game.sim, type)
+	game.center_cam()
+	game.day_night_on = true
+	var lit := func(hour: float) -> Array:
+		game.sim.S.t = fposmod(hour - 8.0, 24.0) / 24.0 * Sim.Duty.CYCLE
+		game._update_lighting()
+		game.view.sync(0.0)
+		return game.view.wb.interior_lights.filter(func(l): return l.visible)
+	var night: Array = lit.call(23.5)
+	check(not night.is_empty() and night.size() <= 8, "room lamps burn at night on medium")
+	var full: float = night[0].light_energy if not night.is_empty() else 0.0
+	var dusk: Array = lit.call(20.2)
+	check(not dusk.is_empty() and dusk[0].light_energy < full, "they light up gradually")
+	check(lit.call(12.0).is_empty(), "by day they are out")
+	check(is_equal_approx(lit.call(23.5)[0].light_energy, full), "and come back as bright as before")
+	game.set_gfx("high", false)
+	check(not lit.call(12.0).is_empty(), "high keeps them on by day")
+	game.view.load_ahead = true
+	CharPuppet._scenes.clear()
+	game.view.reset_level()
+	for i in 600:
+		game.view.sync(0.0)
+		if game.view._prewarm.is_empty() and game.view._models_ahead.is_empty() and game.view._model_coming == "": break
+		await process_frame
+	check(game.view.PATIENT_GLB.values().all(func(glb): return CharPuppet._scenes.get("res://assets/chars/%s.glb" % glb) is PackedScene), "all patient models are read ahead")
+	game.queue_free()
+	await process_frame
 
 func _check_hints() -> void:
 	var game := GameMain.new()
