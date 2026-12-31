@@ -1259,6 +1259,13 @@ func _clear_lift(own: Vector2, lift: float, discs: Array[Vector3], placed: Array
 const MIN_SEP := 0.7
 const LOOK_SEP := 2.25
 const SEP_SPEED := 0.88
+const SEP_ACC := 5.0         # m/s2: a sidestep starts and ends softly
+const SEP_EASE := .12        # s
+const SEP_MOST := .5         # m off his line
+const SEP_FADE := .25        # m further on the push is gone; cut off at once, three on one tile would sway for ever
+const SEP_LEAST := .08       # m nobody lifts a foot for
+const SEP_CROWD := .2        # ... and in a standing crowd, or five on one tile would shuffle for ever
+const SEP_STAYS := .4        # m a standing person does not bother to step back
 func _separate(gdt: float) -> void:
 	if gdt <= 0.0: return
 	var arr = []
@@ -1269,6 +1276,7 @@ func _separate(gdt: float) -> void:
 		var p: CharPuppet = puppets[id]
 		if not p.visible or p.lie_k >= 0.05 or p.cur.begins_with("Death"):
 			p.sep_off = Vector3.ZERO
+			p.sep_v = Vector3.ZERO
 			continue
 		var cell := Vector2i(floori(p.position.x / LOOK_SEP), floori(p.position.z / LOOK_SEP))
 		if not buckets.has(cell): buckets[cell] = []
@@ -1286,7 +1294,7 @@ func _separate(gdt: float) -> void:
 				if bucket == null: continue
 				for j in bucket:
 					if j <= i or (fixed[i] and fixed[j]): continue
-					_separation_pair(a, arr[j], fixed[i], fixed[j], push)
+					_keep_apart(a, arr[j], fixed[i], fixed[j], push)
 	for ride in ambulance_view.rides.values():
 		if ride.held: _clear_way(ride, arr, fixed, push)
 	for p in arr:
@@ -1294,20 +1302,32 @@ func _separate(gdt: float) -> void:
 		var max_shift := SEP_SPEED * gdt
 		if p._nav_escape:   # leaving a closed corner over the furniture: the wall checks below would hold it back
 			p.sep_off = Vector3.ZERO
+			p.sep_v = Vector3.ZERO
 			continue
 		if p.is_fixed():
+			p.sep_v = Vector3.ZERO
 			p.sep_off = p.sep_off.move_toward(Vector3.ZERO, max_shift)
 			p.position = base + p.sep_off
 			continue
 		var tgt: Vector3 = push.get(p, Vector3.ZERO)
 		if tgt.is_zero_approx() and p.sep_off.is_zero_approx() and p.previous_visual_position.is_equal_approx(base):
+			p.sep_v = Vector3.ZERO
 			continue
-		tgt = _free_push(base, tgt.limit_length(.50))
+		# Who has stepped aside stays there while it is nobody's way, and is back on his line when he next walks.
+		if not p.at_work and not _walks(p) and p.sep_off.length() < SEP_STAYS and tgt.dot(p.sep_off) >= 0.0 and tgt.length() < p.sep_off.length():
+			tgt = p.sep_off
+		if not _walks(p):
+			var rests: bool = p.sep_v.length_squared() < .01
+			var least := SEP_LEAST if rests else 0.0
+			if not p.passed_by: least = SEP_CROWD if rests else SEP_LEAST
+			if tgt.distance_to(p.sep_off) < least: tgt = p.sep_off
+		p.passed_by = false
+		tgt = _free_push(base, tgt.limit_length(SEP_MOST))
 		if not tgt.is_zero_approx() and p.vel.length_squared() > .1:     # half a step on there may be a corner of a counter
 			var soon: Vector3 = base + Vector3(p.vel.x, 0, p.vel.z).normalized() * .55
-			var room = sim.roomAt(floori(base.x), floori(base.z))
-			if not _shut(soon.x, soon.z, Vector2.ZERO, room): tgt = _body_clear(soon, tgt, room)
-		var offset: Vector3 = p.sep_off.move_toward(tgt, max_shift)
+			if not _shut(soon.x, soon.z, Vector2.ZERO): tgt = _body_clear(soon, tgt)
+		p.sep_v = p.sep_v.move_toward(((tgt - p.sep_off) / maxf(SEP_EASE, gdt)).limit_length(SEP_SPEED), SEP_ACC * gdt)
+		var offset: Vector3 = p.sep_off + p.sep_v * gdt
 		var final_pos: Vector3 = base + _free_push(base, offset)
 		if p.cue_vs == null:
 			# Even if an existing sidestep is invalidated by a doorway, don't
@@ -1322,6 +1342,7 @@ func _separate(gdt: float) -> void:
 				if not p._nav_los(self, prev, final_pos, tile, 0.0):
 					final_pos = prev
 		p.position = final_pos
+		p.sep_v = (final_pos - base - p.sep_off).limit_length(max_shift) / gdt
 		p.sep_off = final_pos - base
 	if _dbg_ov: _overlap_stat(arr)
 
@@ -1345,31 +1366,74 @@ func _clear_way(ride: Dictionary, arr: Array, fixed: Array[bool], push: Dictiona
 		var begun: float = arr[i].sep_off.dot(side)
 		var way := signf(begun) if absf(begun) > .02 else (signf(off) if absf(off) > .02 else (1.0 if arr[i].eid % 2 == 0 else -1.0))
 		push[arr[i]] = push.get(arr[i], Vector3.ZERO) + side * (way * BED_CLEAR - off) * near
+		arr[i].passed_by = true
 
-func _separation_pair(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Dictionary) -> void:
-	if sim != null and sim.S.get("tryst_scene") is Dictionary:
-		var tr_s: Dictionary = sim.S.tryst_scene
-		var ta: int = int(tr_s.get("a", -1))
-		var tb: int = int(tr_s.get("b", -1))
-		if (a.eid == ta and b.eid == tb) or (a.eid == tb and b.eid == ta):
-			return
-	var delta := b.position - a.position
-	delta.y = 0.0
-	var d := delta.length()
+# Two people near each other. What counts is where they are drawn: whoever has begun to pass on one side stays on it. By
+# their places on the route alone, both were often sent to the same side and went through each other.
+func _keep_apart(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Dictionary) -> void:
+	var tryst = sim.S.get("tryst_scene") if sim != null else null
+	if tryst is Dictionary:
+		var two := [int(tryst.get("a", -1)), int(tryst.get("b", -1))]
+		if int(a.eid) in two and int(b.eid) in two: return
+	var base := (b.position - a.position) * Vector3(1, 0, 1)
+	var drawn: Vector3 = base + b.sep_off - a.sep_off
+	var d := drawn.length()
 	if d >= LOOK_SEP: return
-	var normal := delta / d if d > 0.001 else Vector3.RIGHT.rotated(Vector3.UP, float(a.eid * 7 + b.eid))
-	# Walkers approaching head-on move aside before they overlap.
-	var relative: Vector3 = a.vel - b.vel
-	if relative.dot(normal) > 0.15 and not (a.pushing or b.pushing):   # _clear_way sees to those in front of a stretcher
-		var lateral := Vector3(-relative.z, 0, relative.x).normalized()
-		var miss := absf(delta.dot(lateral))
-		var force := clampf((LOOK_SEP - d) / (LOOK_SEP - 1.0), 0.0, 1.0) * .5 * (1.0 - clampf(miss / MIN_SEP, 0.0, 1.0))
-		push[a] = push.get(a, Vector3.ZERO) + lateral * (0.0 if fa else (force * 2.0 if fb else force))
-		push[b] = push.get(b, Vector3.ZERO) - lateral * (0.0 if fb else (force * 2.0 if fa else force))
-	if d >= MIN_SEP: return
-	var separation := (MIN_SEP - d) * 0.5
-	push[a] = push.get(a, Vector3.ZERO) - normal * (0.0 if fa else (separation * 2.0 if fb else separation))
-	push[b] = push.get(b, Vector3.ZERO) + normal * (0.0 if fb else (separation * 2.0 if fa else separation))
+	var n := drawn / d if d > .02 else Vector3.RIGHT.rotated(Vector3.UP, float(a.eid * 7 + b.eid))
+	var sa := 0.0 if fa else _yields(a)
+	var sb := 0.0 if fb else _yields(b)
+	if sa + sb <= 0.0: return
+	var all := sa + sb
+	var out := Vector3.ZERO     # b goes this way, a the other
+	var closing: Vector3 = a.vel - b.vel
+	if closing.dot(n) > .15 and not (a.pushing or b.pushing):   # _clear_way sees to those in front of a stretcher
+		var side := Vector3(-closing.z, 0, closing.x).normalized()
+		var miss := drawn.dot(side)
+		if absf(miss) < SIDE_HELD:
+			var turn := _turn_past(a, b, side) - _turn_past(b, a, side)
+			if absf(turn) > .2: miss = -turn
+		if miss < -.02 or (miss <= .02 and a.eid < b.eid): side = -side
+		out = side * clampf(MIN_SEP - base.dot(side), 0.0, 1.0) * clampf((LOOK_SEP - d) / (LOOK_SEP - 1.0), 0.0, 1.0)
+		n -= side * n.dot(side)
+	out += n * clampf(MIN_SEP - base.dot(n), 0.0, 1.0) * clampf((MIN_SEP + SEP_FADE - d) / SEP_FADE, 0.0, 1.0)
+	if out.is_zero_approx(): return
+	if _walks(a): b.passed_by = true
+	if _walks(b): a.passed_by = true
+	var ga := out * (-sa / all)
+	var gb := out * (sb / all)
+	# what a wall leaves no room for, the other one takes over
+	var la := _free_push(a.position, ga) - ga
+	var lb := _free_push(b.position, gb) - gb
+	if sb > 0.0: gb += la
+	if sa > 0.0: ga += lb
+	push[a] = push.get(a, Vector3.ZERO) + ga
+	push[b] = push.get(b, Vector3.ZERO) + gb
+
+func _walks(p: CharPuppet) -> bool: return p.vel.length_squared() > .09
+
+# those on their way walk round those who stand
+const STAND_SHARE := .3
+func _yields(p: CharPuppet) -> float: return 1.0 if _walks(p) else STAND_SHARE
+
+# Where his way goes once he is past the other: to that side he passes him. 0: straight on, or he stands himself.
+const SIDE_HELD := .3      # m to one side: passing there already
+func _turn_past(p: CharPuppet, other: CharPuppet, side: Vector3) -> float:
+	if not _walks(p): return 0.0
+	if other.route != null and not other.route.is_empty(): return 0.0     # he is about to go himself
+	var points: Array = p.seat_way() if p.cue_vs != null else (p.route if p.route != null else [])
+	var near := 9.0
+	var past := Vector3.INF
+	var next := Vector3.INF
+	for i in mini(points.size(), 5):
+		var at: Vector3 = points[i] if points[i] is Vector3 else Vector3(float(points[i].x) + .5, 0, float(points[i].y) + .5)
+		var gap := Vector2(at.x - other.position.x, at.z - other.position.z).length()
+		if gap < near:
+			near = gap
+			past = at
+			next = Vector3.INF
+		elif next == Vector3.INF: next = at
+	if near > 1.0 or next == Vector3.INF: return 0.0
+	return (next - other.position).dot(side)
 
 var _dbg_ov = OS.get_environment("DBG_OVERLAP") != ""
 var _ov_n = 0
@@ -1390,34 +1454,33 @@ func _overlap_stat(arr: Array) -> void:
 				if _ov_n % 50 == 1: print("OVP f ", _ov_f, " ", a.kind, "/", b.kind, " ", a.position, " d ", snappedf(d, .01), " v ", snappedf(a.vel.length(), .1), ",", snappedf(b.vel.length(), .1), " sw ", snappedf(a._seat_w, .1), ",", snappedf(b._seat_w, .1), " vs ", a.cue_vs != null, b.cue_vs != null)
 	if _ov_f % 600 == 0: print("OVERLAP frames ", _ov_f, " pairs<0.4m ", _ov_n, " moving ", _ov_walk, " bodies ", arr.size())
 
-# never push a body through a wall or into solid furniture
+# Never push a body through a wall or into solid furniture. Walls take up whole tiles, so a doorway is as good as the floor
+# on either side of it.
 func _free_push(pos: Vector3, off: Vector3) -> Vector3:
 	if off.length() < 0.001: return off
-	var r0 = sim.roomAt(int(floor(pos.x)), int(floor(pos.z)))
-	for o in [off, Vector3(off.x, 0, 0), Vector3(0, 0, off.z), off * 0.5]:
-		var q = pos + o
-		var tx = int(floor(q.x)); var tz = int(floor(q.z))
-		if tx == int(floor(pos.x)) and tz == int(floor(pos.z)): return _body_clear(pos, o, r0)
-		if not nav_blocked(tx, tz) and sim.roomAt(tx, tz) == r0:
+	var here := Vector2i(floori(pos.x), floori(pos.z))
+	for o: Vector3 in [off, Vector3(off.x, 0, 0), Vector3(0, 0, off.z), off * 0.5]:
+		var q := pos + o
+		var there := Vector2i(floori(q.x), floori(q.z))
+		if there == here: return _body_clear(pos, o)
+		if not nav_blocked(there.x, there.y):
 			var mid: Vector3 = (pos + q) * .5
-			if not nav_blocked(floori(mid.x), floori(mid.z)): return _body_clear(pos, o, r0)
+			if not nav_blocked(floori(mid.x), floori(mid.z)): return _body_clear(pos, o)
 	return Vector3.ZERO
 
 # ... and not half of it either: a sidestep ends BODY short of a table, a bed or a wall. Who is nearer already (his way
 # leads there) is pushed no closer.
 const BODY := .24
-func _body_clear(pos: Vector3, off: Vector3, room) -> Vector3:
+func _body_clear(pos: Vector3, off: Vector3) -> Vector3:
 	var q := pos + off
-	if off.x > 0.0 and _shut(q.x + BODY, q.z, Vector2(0, .22), room): q.x = maxf(pos.x, floorf(q.x + BODY) - BODY)
-	elif off.x < 0.0 and _shut(q.x - BODY, q.z, Vector2(0, .22), room): q.x = minf(pos.x, floorf(q.x - BODY) + 1.0 + BODY)
-	if off.z > 0.0 and _shut(q.x, q.z + BODY, Vector2(.22, 0), room): q.z = maxf(pos.z, floorf(q.z + BODY) - BODY)
-	elif off.z < 0.0 and _shut(q.x, q.z - BODY, Vector2(.22, 0), room): q.z = minf(pos.z, floorf(q.z - BODY) + 1.0 + BODY)
+	if off.x > 0.0 and _shut(q.x + BODY, q.z, Vector2(0, .22)): q.x = maxf(pos.x, floorf(q.x + BODY) - BODY)
+	elif off.x < 0.0 and _shut(q.x - BODY, q.z, Vector2(0, .22)): q.x = minf(pos.x, floorf(q.x - BODY) + 1.0 + BODY)
+	if off.z > 0.0 and _shut(q.x, q.z + BODY, Vector2(.22, 0)): q.z = maxf(pos.z, floorf(q.z + BODY) - BODY)
+	elif off.z < 0.0 and _shut(q.x, q.z - BODY, Vector2(.22, 0)): q.z = minf(pos.z, floorf(q.z - BODY) + 1.0 + BODY)
 	return q - pos
-func _shut(x: float, z: float, half: Vector2, room) -> bool:     # half: to his shoulders, for the corners
+func _shut(x: float, z: float, half: Vector2) -> bool:     # half: to his shoulders, for the corners
 	for k in [0.0, 1.0, -1.0]:
-		var tx := floori(x + half.x * k)
-		var tz := floori(z + half.y * k)
-		if nav_blocked(tx, tz) or not is_same(sim.roomAt(tx, tz), room): return true
+		if nav_blocked(floori(x + half.x * k), floori(z + half.y * k)): return true
 	return false
 
 var audit_all = false   # debug audit: every puppet visible + full-rate animation

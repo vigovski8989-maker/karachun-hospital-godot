@@ -49,6 +49,7 @@ func _run() -> void:
 	_check_bed("ward", 1)
 	_check_bed("ward", 1, true)
 	_check_bed("diag", 4)
+	_check_back_to_doctor()
 	for moment in [["down", 1.3], ["sat", 0.0], ["up", 1.0]]: _check_bed_seen_late(moment[0], moment[1])
 	for late in [false, true]: _check_blood_draw(late)
 	for speed in [1, 4]:
@@ -57,6 +58,8 @@ func _run() -> void:
 	_check_run_feet()
 	_check_inside_routes()
 	_check_way_behind_wall()
+	for speed in [1, 4, 16]: _check_passing(speed)     # 16: x4 at 15 frames a second
+	for speed in [1, 4, 16]: _check_crowd_rests(speed)
 	for fps in [30, 60]:
 		for speed in [1, 2, 4]: _check_avoidance(speed, fps)
 	await process_frame
@@ -705,6 +708,58 @@ func _check_bed(type: String, speed: int, alone := false) -> void:
 	_check(jump < 3.6 and spin < Sim.TURN_W * 1.3, label + "no jump or snap on the way (%.1f m/s, %.1f rad/s)" % [jump, spin])
 	view.queue_free()
 
+# Several people on one tile and more around them part and then stand still: nobody shuffles for ever.
+func _check_crowd_rests(speed: int) -> void:
+	var sim := _sim()
+	var view := _view(sim)
+	for at: Vector2 in [Vector2(17, 16), Vector2(17, 16), Vector2(17, 16), Vector2(17, 16), Vector2(18, 16), Vector2(18, 16), Vector2(16, 16), Vector2(17, 15)]:
+		sim.spawnPatient().merge({"x": at.x, "y": at.y, "path": []}, true)
+	var gdt := FRAME * .56 * speed
+	view.sync(0.0)
+	for frame in ceili(2.0 / gdt): view.sync(gdt)
+	var were := view.puppets.values().map(func(p: CharPuppet) -> Vector3: return p.position)
+	var most := 0.0
+	for frame in ceili(1.0 / gdt):
+		view.sync(gdt)
+		var now := view.puppets.values().map(func(p: CharPuppet) -> Vector3: return p.position)
+		for i in now.size(): most = maxf(most, now[i].distance_to(were[i]))
+	var least := INF
+	for i in were.size():
+		for j in i: least = minf(least, were[i].distance_to(were[j]))
+	print("  x%d a crowd at rest: moves %.3f m, %.2f m apart at least" % [speed, most, least])
+	_check(most < .01, "a standing crowd comes to rest (%.3f m, x%d)" % [most, speed])
+	_check(least > .3, "nobody in a crowd stands in somebody else (%.2f m, x%d)" % [least, speed])
+	view.queue_free()
+
+# The sim has the patient by the doctor again while his body is still at the couch: he walks there looking ahead and only then
+# turns to the doctor. He used to glide there backwards.
+func _check_back_to_doctor() -> void:
+	var set_up := _room_with("diag")
+	var p: Dictionary = set_up[1]
+	var view: WorldView = set_up[4]
+	p.merge({"state": "treat", "path": [], "t": 60.0, "tT": 60.0}, true)
+	view.sync(0.0)
+	var pp: CharPuppet = view.puppets[p.id]
+	p.x = float(set_up[3].x); p.y = float(set_up[3].y)
+	p.yaw = pp.rotation.y + PI
+	var gdt := FRAME * .56
+	var travel := 0.0
+	var ahead := 0.0
+	var spin := 0.0
+	for frame in int(6.0 / gdt):
+		var was: Vector3 = pp.position - pp.sep_off
+		var yaw := pp.rotation.y
+		view.sync(gdt)
+		var step: Vector3 = pp.position - pp.sep_off - was
+		spin = maxf(spin, absf(angle_difference(yaw, pp.rotation.y)) / gdt)
+		if step.length() < .2 * gdt: continue
+		travel += step.length()
+		ahead += step.dot(Vector3(sin(pp.rotation.y), 0, cos(pp.rotation.y)))
+	var gap := Vector2(pp.nav_pos.x - float(p.x) - .5, pp.nav_pos.z - float(p.y) - .5).length()
+	print("  back to the doctor: %.2f m, %.2f of it ahead, turns %.1f rad/s, %.2f m from his place" % [travel, ahead / maxf(travel, .01), spin, gap])
+	_check(travel > 1.0 and ahead / travel > .9 and gap < .1, "a patient goes back to the doctor looking ahead (%.2f of %.2f m)" % [ahead / maxf(travel, .01), travel])
+	view.queue_free()
+
 # The camera comes to the ward in the middle of it: he is drawn by his bed or on it, does not walk in from the door again,
 # and from there it all goes on without a jump.
 func _check_bed_seen_late(ph: String, clock: float) -> void:
@@ -958,6 +1013,50 @@ func _check_avoidance(speed: int, fps: int) -> void:
 	_check(max_steer > .05 and min_distance >= .38, "head-on walkers sidestep without intersecting" + at)
 	_check(max_over_base <= WorldView.SEP_SPEED * gdt + .001, "sidestep stays within the per-frame speed limit" + at)
 	view.queue_free()
+
+# Two people meet. Who is a little to one side already passes on that side; one who stands is walked round and what he gives
+# way he steps, not slides; between two counters there is just room for both.
+func _check_passing(speed: int) -> void:
+	for case: Array in [["straight", 0.0, true, false], ["to the left", -.25, true, false], ["to the right", .25, true, false],
+			["past one who stands", 0.0, false, false], ["past one who stands, left", -.2, false, false],
+			["past one who stands, right", .2, false, false], ["between counters", 0.0, true, true]]:
+		var aside: float = case[1]
+		var sim := _sim()
+		if case[3]:
+			for x in range(12, 23):
+				for y in [15, 17]: sim.S.items.append({"type": "bin", "x": x, "y": y, "fp": [1, 1]})
+		var view := _view(sim)
+		var a: Dictionary = sim.spawnPatient()
+		a.merge({"x": 13.0, "y": 16.0, "yaw": PI / 2, "dir": 0, "path": [{"x": 21.0, "y": 16.0}]}, true)
+		var b: Dictionary = sim.spawnPatient()
+		b.merge({"x": 21.0 if case[2] else 17.0, "y": 16.0 + aside, "yaw": -PI / 2, "dir": 2, "path": [{"x": 13.0, "y": 16.0 + aside}] if case[2] else []}, true)
+		var gdt := FRAME * .56 * speed
+		view.sync(0.0)
+		var pa: CharPuppet = view.puppets[a.id]
+		var pb: CharPuppet = view.puppets[b.id]
+		var least := INF
+		var crossed := 0
+		var slid := 0.0
+		var was := pb.position
+		while not a.path.is_empty():
+			var left := gdt
+			while left > .00001:
+				var part := minf(left, .05)
+				sim.move(a, part)
+				if case[2]: sim.move(b, part)
+				left -= part
+			view.sync(gdt)
+			var gap := pb.position - pa.position
+			least = minf(least, Vector2(gap.x, gap.z).length())
+			if aside != 0.0 and gap.z * aside < 0.0: crossed += 1
+			var gone := pb.position.distance_to(was)
+			if not case[2] and pb.cur.begins_with("Idle") and gone > .2 * gdt: slid += gone
+			was = pb.position
+		print("  x%d %s: %.2f m apart, %.2f m slid" % [speed, case[0], least, slid])
+		_check(least >= (.45 if case[3] else .5), "two people pass each other %s, not through each other (%.2f m, x%d)" % [case[0], least, speed])
+		_check(crossed == 0, "who is on one side already stays on it: %s (%d frames, x%d)" % [case[0], crossed, speed])
+		_check(slid < maxf(.06, WorldView.SEP_SPEED * gdt), "one who gives way takes steps: %s (%.2f m slid, x%d)" % [case[0], slid, speed])
+		view.queue_free()
 
 # The front wall has no tile of its own: the way from one place in the hall to another must not lead over the apron outside,
 # even where it is the shorter one.

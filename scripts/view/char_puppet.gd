@@ -589,6 +589,14 @@ var head_scale = 1.0
 var pill: Node3D
 var shock_t = 0.0
 var sep_off = Vector3.ZERO
+var sep_v := Vector3.ZERO     # m/s
+var passed_by := false        # somebody who walks is near
+var route = null              # the tiles ahead of him, as the sim has them
+var at_work := false          # stands at his work
+var _comes_back := false
+var _steps := false           # moved while he stands: he takes steps
+var _steps_back := false
+var _leg_turn := 0.0          # rad, his legs go another way than he faces
 var previous_visual_position := Vector3.ZERO
 var previous_walk_position := Vector3.ZERO
 const CHAIRS := ["chair_plain", "chair_office", "elchair", "chair", "sofa", "armchair"]
@@ -915,6 +923,11 @@ func _bed_way(view, from: Vector3, to: Vector3) -> Array:
 	out.append(way.back())
 	return out
 
+# What is left of the way to his chair or bed.
+func seat_way() -> Array:
+	if not is_same(_bed_path_vs, cue_vs) or _bed_path.is_empty(): return _vs_pts
+	return range(5).map(func(i: int) -> Vector3: return _along(_bed_path, _bed_at + i * .5))
+
 # Lying down and getting up: walk to the bed side looking ahead, turn the back to the mattress at the edge, sit, turn along
 # the bed on the seat with the legs coming up on to it and the hands behind for support, and only then lie back. It used to
 # be one turn through the air from sitting to lying. The walk goes at walking pace, not by the sim's 2.6 s: the body may lie down up to a second later than the sim has
@@ -1175,6 +1188,7 @@ func teleport(pos: Vector3, yaw: float) -> void:
 	nav_pts.clear()
 	nav_goal = Vector2i(-9999, -9999)
 	sep_off = Vector3.ZERO
+	sep_v = Vector3.ZERO
 	_prev_tgt = Vector3.INF
 	vw_pos = null
 	vw_pts.clear()
@@ -1771,6 +1785,8 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if _chair_piv != null and not is_same(_chair_ref, vs): _chair_home(gdt)
 	cue_vs = vs
 	var moving = e.get("path") != null and e.path.size() > 0 and v > 0.03 and not e.get("turning", false)
+	route = e.get("path")
+	at_work = is_staff and not moving and st == "work"
 	if not moving and not e.get("turning", false): _running = false   # a stop ends the run (turning on the spot keeps it)
 	var want_lie = 0.0
 	_bed_on = -1.0
@@ -2501,8 +2517,10 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		nav_pts.clear()
 		nav_replan = 0.0
 	elif vs == null and not wc_gesture and lie_k < 0.05 and vw_pos == null and st not in ["dead", "ambulance_walkout", "stretcher", "partner_board"] and view and e.get("body") == null:
-		var normal_walk: bool = st != "treat" and not e.get("oa") and not e.get("wash")
 		var from: Vector3 = nav_pos if nav_pos != null else position - sep_off
+		# off the couch, back to where the doctor talks to him: he looks where he goes, and at the doctor when he is there
+		_comes_back = st == "treat" and Vector2(tgt.x - from.x, tgt.z - from.z).length() > (.05 if _comes_back else .5)
+		var normal_walk: bool = (st != "treat" or _comes_back) and not e.get("oa") and not e.get("wash")
 		var ahead := _ahead_of_sim(sim, e, from) if ride == null else Vector3.INF
 		var leads := ahead.is_finite()
 		var pace := LEAD_PACE if leads else 0.0
@@ -2536,13 +2554,16 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	else:
 		nav_pos = null; nav_pts = []
 		_nav_escape = false
+		_comes_back = false
 	if gdt > 0.0001: vel = vel.lerp((tgt - _prev_tgt) / gdt, ease_k(gdt, 8.3)) if _prev_tgt != Vector3.INF else Vector3.ZERO
 	# Body travel speed for the walk clip, m/s of game time; -1 = unknown (first pose, re-shown, a jump).
 	# This frame's target travel (no lag at a start or a stop) plus what world_view._separate added on
 	# top of the target last frame (sidesteps and their catch-up): `position` still holds where the
 	# body was drawn, and the target alone under-reads a body that is being pushed along.
 	var body_v := -1.0
+	var stride := sep_v
 	if _prev_tgt != Vector3.INF and gdt > 0.0001:
+		stride += (tgt - _prev_tgt) / gdt
 		var travel := Vector2(tgt.x - _prev_tgt.x, tgt.z - _prev_tgt.z).length()
 		var pushed := 0.0
 		if _vis_prev != Vector3.INF:
@@ -2603,6 +2624,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		elif not is_staff and stoop >= 0.12:
 			spd *= 0.85
 	if _dbg_anim and is_staff and st == "work" and frame_i % 20 == 0: print("DBGANIM ", e.type, " ", anim, " cur ", cur, " spd ", snappedf(spd, .01), " vw ", vw_goal, " ", vw_pts.size(), " sep ", sep_off)
+	anim = _step_with(anim, stride if body_v >= 0.0 else Vector3.ZERO, gdt)
 	if gait_match:
 		if anim == "Walk" or anim == "Jog_Fwd":
 			if body_v >= 0.0: _gait_v = body_v if _gait_v < 0.0 else lerpf(_gait_v, body_v, ease_k(gdt, 50.0))
@@ -2616,7 +2638,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 	if carried_tray: anim = _desk_step(anim, gdt, moving or st != "work" or vs != null)
 	if desk_t >= 0.0: spd = 1.0
 	if not drawing: draw_t = 0.0
-	if _post_back or pushing and ride.go.gear < 0.0 and anim == "Walk": spd = -spd    # backwards, pulling it after him
+	if _post_back or _steps_back and anim == "Walk" or pushing and ride.go.gear < 0.0 and anim == "Walk": spd = -spd    # backwards, pulling it after him
 	play(anim, spd, .25 if has_previous_pose else 0.)
 	push_w = move_toward(push_w, 1.0 if pushing or at_handles else 0.0, gdt * 5.0)
 	_run_w = move_toward(_run_w, 1.0 if cur == "Jog_Fwd" else 0.0, gdt * 5.0)
@@ -2862,6 +2884,26 @@ func _sync_elder_cane(sim, e: Dictionary, st: String, moving: bool) -> void:
 	var z_ax: Vector3 = x_ax.cross(y_ax).normalized()
 	cane_node.global_transform = Transform3D(Basis(x_ax, y_ax * cane_len, z_ax), hand_pos)
 
+# Nobody glides over the floor: whoever is moved while he stands (WorldView._separate) takes steps, with his legs turned the
+# way he goes and his face where it was, and one who swerves on his way sets his feet to the side.
+func _step_with(anim: String, stride: Vector3, gdt: float) -> String:
+	var turn := 0.0
+	var v := Vector2(stride.x, stride.z).length()
+	var stands: bool = (anim.begins_with("Idle") or anim == "Interact") and _seat_w < .05 and lie_k < .05 and not is_fixed()
+	_steps = stands and v > (.06 if _steps else .15)
+	if _steps:
+		turn = Sim.angd(atan2(stride.x, stride.z), rotation.y)
+		_steps_back = absf(turn) > (1.4 if _steps_back else 1.75)
+		if _steps_back: turn = wrapf(turn + PI, -PI, PI)
+		anim = "Walk"
+	else:
+		_steps_back = false
+		if anim == "Walk" and not pushing and sep_v.length_squared() > .01:
+			var fwd := Vector3(sin(rotation.y), 0, cos(rotation.y))
+			turn = clampf(atan2(sep_v.dot(Vector3(fwd.z, 0, -fwd.x)), maxf(.4, stride.dot(fwd))), -.7, .7)
+	_leg_turn = lerpf(_leg_turn, clampf(turn, -1.3, 1.3), ease_k(gdt, 14.0))
+	return anim
+
 func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> void:
 	if _run_w > .01 and run_swing < 1.0: _shorten_stride((1.0 - run_swing) * _run_w)
 	if skel == null or st == "dead":
@@ -2869,6 +2911,9 @@ func _apply_gait_and_posture(sim, e: Dictionary, st: String, moving: bool) -> vo
 	_sync_elder_cane(sim, e, st, moving)
 	if seated or lab_sit or lie_k >= 0.05:
 		return
+	if absf(_leg_turn) > .02:
+		DisCue._rot(self, "pelvis", Vector3.UP, _leg_turn)
+		DisCue._rot(self, "spine_01", Vector3.UP, -_leg_turn)
 	var sim_t: float = float(sim.S.t)
 	var fwd: Vector3 = (skel.global_basis.inverse() * global_basis * Vector3(0.0, 0.0, 1.0)).normalized()
 	var side: Vector3 = Vector3.UP.cross(fwd).normalized()
