@@ -7,6 +7,9 @@ var st = {"log": [], "built": {}, "fails": {}}
 var placement_key := ""
 var failed_placements := {}
 var compact := false
+# Leave two tiles between rooms where there is space, as a person does. Off, rooms stand wall to wall, the way to the lab
+# is 2.6 times the straight line and levels 5-12 are lost for want of money, not because of their goals.
+var corridors := false
 
 func _init(s: Sim) -> void: sim = s
 
@@ -41,24 +44,29 @@ func tryBuild(t: String, big := false, reserve := -1, bign := 1) -> bool:
 			var dist: float = absf(x + w / 2.0 - S.ent.x) + absf(y + h / 2.0 - S.ent.y) * 1.2
 			cands.append([dist, x, y])
 	cands.sort_custom(func(a, b): return a[0] < b[0])
-	var n = 0
-	for c in cands:
-		var x: int = c[1]
-		var y: int = c[2]
-		if x <= S.ent.x and S.ent.x < x + w: continue
-		for side in [0, 1, 2, 3]:
-			var g = {"type": t, "x": x, "y": y, "w": w, "h": h, "side": side}
-			if sim.validRoom(g) != null: continue
-			var m0 = S.money
-			if sim.buildRoom(g) == null and S.money < m0:
-				st.built[t] = st.built.get(t, 0) + 1
-				st.log.append([S.day, "build", t, x, y])
-				return true
-		n += 1
-		if n > 4000: break
+	for gap: int in ([2, 1, 0] if corridors else [0]):
+		var n = 0
+		for c in cands:
+			var x: int = c[1]
+			var y: int = c[2]
+			if x <= S.ent.x and S.ent.x < x + w: continue
+			if gap > 0 and _crowded(Rect2i(x, y, w, h).grow(gap)): continue
+			for side in [0, 1, 2, 3]:
+				var g = {"type": t, "x": x, "y": y, "w": w, "h": h, "side": side}
+				if sim.validRoom(g) != null: continue
+				var m0 = S.money
+				if sim.buildRoom(g) == null and S.money < m0:
+					st.built[t] = st.built.get(t, 0) + 1
+					st.log.append([S.day, "build", t, x, y])
+					return true
+			n += 1
+			if n > 4000: break
 	st.fails[t] = st.fails.get(t, 0) + 1
 	failed_placements[attempt] = true
 	return false
+
+func _crowded(area: Rect2i) -> bool:
+	return sim.S.rooms.any(func(r): return area.intersects(Rect2i(r.x, r.y, r.w, r.h)))
 
 func wanted() -> Array:
 	var l = sim.L()

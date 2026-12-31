@@ -99,7 +99,7 @@ func updStaff(s, dt: float) -> void:
 					msg("🔄 " + D.staff[s.type].name + " " + s.name + " подменяет в «" + drm(r.type).name + "»")
 					return
 				var lib = first_room("library")
-				if lib and rand() < .02:
+				if lib and by_chance(.02, dt):
 					var p = libSpot(lib, s)
 					if p and goTo(s, p.x, p.y):
 						s.state = "read"

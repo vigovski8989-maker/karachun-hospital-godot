@@ -916,7 +916,7 @@ func start_level(i: int, show_intro := true) -> void:
 	var intro = sim.L().get("intro")
 	if show_intro and intro:
 		set_speed(0)
-		hud.show_info("🏥 " + sim.L().name, str(intro), func(): set_speed(1))
+		hud.show_info("🏥 " + sim.L().name, str(intro) + "\n\n" + hud.goal_line(sim.L().goals), func(): set_speed(1))
 	else:
 		set_speed(1)
 
@@ -1536,6 +1536,7 @@ func ghost_cancel() -> void:
 	ghost = null
 	_gh_key = ""
 	ghost_route_hint = ""
+	ghost_detour = ""
 	remodel_id = -1
 	clone_paint = ""
 	drag_corner = -1
@@ -1755,7 +1756,10 @@ func _item_ghost_rebuild() -> void:
 
 var _gh_key = ""
 const BuildRoutes = preload("res://scripts/view/build_routes.gd")
+const Detours = preload("res://scripts/view/detours.gd")
+var detours := Detours.new()
 var ghost_route_hint := ""
+var ghost_detour := ""      # advice only: the room can be built all the same
 var _gh_mat_ok: StandardMaterial3D
 var _gh_mat_bad: StandardMaterial3D
 var _gh_mat_warn: StandardMaterial3D
@@ -1915,6 +1919,7 @@ func _sync_ghost() -> void:
 			# door marker (arrow)
 			var dp = _ghost_door_tile(ghost)
 			ghost_route_hint = BuildRoutes.show(ghost_node, sim, ghost, dp) if bad == null else ""
+			ghost_detour = detours.on_room(sim, ghost, dp, remodel_id) if bad == null else ""
 			var dm = Geo.mat(Color(1, 0.85, 0.2), 0.5)
 			Geo.box(ghost_node, Vector3(0.8, 0.9, 0.8), dm, Vector3(dp.x + 0.5, 0.45, dp.y + 0.5), 0.05)
 			var lab = Label3D.new()
@@ -1927,6 +1932,7 @@ func _sync_ghost() -> void:
 	else:
 		ghost_problem = ""
 		ghost_route_hint = ""
+		if item_mode == null: ghost_detour = ""
 	if addon_mode != "":
 		var def_a: Dictionary = RoomAddons.addon_def(addon_mode)
 		var rot_a = sim.ui.get("v41rot")
@@ -1958,6 +1964,7 @@ func _sync_ghost() -> void:
 		var key = str(item_mode, ig, d, ok, sim.S.items.size())
 		if key != _ig_key:
 			_ig_key = key
+			ghost_detour = detours.on_item(sim, Rect2i(ig.x, ig.y, fp[0], fp[1])) if ok else ""
 			for c in item_ghost.get_children(): c.queue_free()
 			Furn.build(item_ghost, item_mode, ig.x, ig.y, fp, d)
 			var m: Material = _gh_mat_ok if ok else _gh_mat_block

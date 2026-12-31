@@ -188,6 +188,12 @@ func _press_in_row(node: Node, row_prefix: String, title: String) -> void:
 func _check_clock(game: ReviewGame) -> void:
 	game.start_level(0)
 	_check(game.hud.modal_bg.visible and game.sim.speed == 0, "intro opens with game time paused")
+	var texts := game.hud.modal_vb.find_children("*", "Label", true, false).map(func(l: Label) -> String: return l.text)
+	_check(texts.any(func(t: String) -> bool: return game.hud.goal_line(game.sim.L().goals) in t), "the intro names the goal of the level")
+	for level: Dictionary in game.sim.D.levels:
+		var line: String = game.hud.goal_line(level.goals)
+		_check("Цель" not in level.intro and str(int(level.goals.cured)) in line and (not level.goals.get("value") or "стоимость" in line),
+			"level %d: the goal is written once, from its numbers" % int(level.id))
 	for i in 200: game.sim.step(.05)
 	_check(game.sim.S.t == 0 and game.sim.S.pats.is_empty(), "no patients arrive during the intro")
 	_press(game.hud.modal_vb, "OK")

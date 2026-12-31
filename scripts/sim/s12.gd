@@ -80,7 +80,7 @@ func updPatient(p, dt: float) -> void:
 			p.thought = ORG[ot][0] + "⏳"
 			p.ow = gnum(p, "ow", 0.0) + dt
 			move(p, dt)
-			if p.path.is_empty() and rand() < .01:
+			if p.path.is_empty() and by_chance(.01, dt):
 				var x = ri(1, S.w - 2)
 				var y = ri(S.h - 6, S.h - 2)
 				if walk(x, y) and not roomAt(x, y): goTo(p, x, y)

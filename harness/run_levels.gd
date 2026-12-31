@@ -46,6 +46,7 @@ func run_level(lv: int, maxd: int, seed: int, spd: float, do_save: bool, saveday
 	if OS.get_cmdline_user_args().has("--missions"): LevelMissions.enable(sim)
 	var ap = AutoPlayer.new(sim)
 	ap.compact = OS.get_cmdline_user_args().has("--compact")
+	ap.corridors = OS.get_cmdline_user_args().has("--corridors")
 	var t0 = Time.get_ticks_msec()
 	var frame = 0
 	var stuck_max = 0.0

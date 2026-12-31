@@ -28,7 +28,7 @@ func patRate(p, c, dt) -> float:
 	p.wt = gnum(p, "wt", 0.0) + (dt if dt else 0.05)
 	var f = patFactors(p, c)
 	p._pf = f
-	if f.soda < 1 and not p.get("drank") and p.pat < 60 and rand() < 0.004:
+	if f.soda < 1 and not p.get("drank") and p.pat < 60 and by_chance(0.004, dt if dt else CHANCE_STEP):
 		p.drank = true
 		p.pat = minf(100, p.pat + 15)
 		p.thought = "🥤"

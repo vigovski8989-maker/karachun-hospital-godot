@@ -33,6 +33,10 @@ func rnd(a: float, b: float) -> float: return a + rng.randf() * (b - a)
 func ri(a: int, b: int) -> int: return int(floor(rnd(a, b + 1)))
 func pick(a: Array): return a[int(floor(rng.randf() * a.size()))]
 func rand() -> float: return rng.randf()
+# A chance asked at every update. `p` is that of one update of 0.05 s, the longest there is and the one the levels were
+# balanced on; shorter updates (more frames a second, a slower game) come more often and get their share of it.
+const CHANCE_STEP := .05
+func by_chance(p: float, dt: float) -> bool: return rng.randf() < p * (dt / CHANCE_STEP)
 func pname() -> String:
 	var f: String = pick(FIRST)
 	return f + " " + pick(LAST) + ("а" if FEM.has(f) else "")
@@ -798,7 +802,7 @@ func _pat_seek(p, dt: float) -> void:
 		p.thought = "❓"
 		p.wait += dt
 		move(p, dt)
-		if p.path.is_empty() and rand() < .02:
+		if p.path.is_empty() and by_chance(.02, dt):
 			var x = ri(1, S.w - 2)
 			var y = ri(S.h - 6, S.h - 2)
 			if walk(x, y) and not roomAt(x, y): goTo(p, x, y)
@@ -1068,7 +1072,7 @@ func updStaff(s, dt: float) -> void:
 				if occupied and occupied.type != "staffroom":
 					var outside := doorOut(occupied)
 					goTo(s, outside.x, outside.y)
-				elif rand() < .01:
+				elif by_chance(.01, dt):
 					var x = ri(1, S.w - 2)
 					var y = ri(1, S.h - 2)
 					if walk(x, y) and not roomAt(x, y): goTo(s, x, y)
@@ -1239,7 +1243,7 @@ func updHandy(s, dt: float) -> void:
 				s.state = "goto"
 			else:
 				move(s, dt)
-				if s.path.is_empty() and rand() < .01:
+				if s.path.is_empty() and by_chance(.01, dt):
 					var x = ri(1, S.w - 2)
 					var y = ri(1, S.h - 2)
 					if walk(x, y) and not roomAt(x, y): goTo(s, x, y)

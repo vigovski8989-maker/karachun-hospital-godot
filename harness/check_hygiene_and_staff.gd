@@ -5,6 +5,7 @@ func _run() -> void:
 	_toilet_and_cleanup()
 	_corridor_and_staff()
 	_doctor_romance()
+	_chances_by_game_time()
 	print("HYGIENE_AND_STAFF_CHECK: ", "OK" if failures == 0 else failures)
 	quit(failures)
 
@@ -84,6 +85,69 @@ func _corridor_and_staff() -> void:
 	check(sim.S.litter.any(func(mess): return mess.get("v") == 2 and mess.get("source") == p.id), "waiting too long at a dirty toilet causes a corridor accident")
 	var issues := Sim.Dispatch.incidents(sim)
 	check(issues.any(func(issue): return issue.kind == "hall_cleanup") and issues.any(func(issue): return issue.kind == "toilet_cleanup"), "hygiene incidents are actionable in the summary")
+
+# What happens to people by chance (a walk with nothing to do, a book, a soda) comes as often on a fast phone as on a slow one
+# and at any speed of the game: updates are 0.0093 s of game time on x1 at 60 frames, 0.037 on x4, 0.05 at the most.
+func _chances_by_game_time() -> void:
+	var sim := fresh(3)
+	var library := build(sim, "library")
+	var theatre := build(sim, "transplant")
+	if library.is_empty() or theatre.is_empty(): return
+	var bare := fresh(3)     # no library to go to
+	var hall := Vector2(int(sim.S.ent.x), int(sim.S.h) - 3)
+	sim.S.items.append({"type": "soda", "x": int(hall.x) + 4, "y": int(hall.y)})
+	var person := func(who: Dictionary, state: String) -> Dictionary:
+		who.merge({"x": hall.x, "y": hall.y, "path": [], "state": state, "room": null, "vs": null}, true)
+		return who
+	var clerk: Dictionary = person.call(sim.hire("receptionist", 0), "idle")     # no post for her here
+	var idler: Dictionary = person.call(bare.hire("receptionist", 0), "idle")
+	var cleaner: Dictionary = person.call(sim.hire("handyman", 0), "idle")
+	var lost: Dictionary = person.call(sim.spawnPatient(), "seek")
+	var waits: Dictionary = person.call(sim.spawnPatient(), "seek")
+	for id in sim.D.dis:
+		if sim.D.dis[id].cure == "transplant" and sim.D.dis[id].get("organ"): waits.dis = id
+	var thirsty: Dictionary = person.call(sim.spawnPatient(), "queue")
+	thirsty.x = hall.x + 3.0
+	var set_off := func(who: Dictionary) -> bool:
+		var gone: bool = not who.path.is_empty()
+		who.path = []
+		return gone
+	var cases := {
+		"a worker with nothing to do takes a walk": func(dt: float) -> bool:
+			bare.updStaff(idler, dt)
+			return set_off.call(idler),
+		"a worker with nothing to do goes to read": func(dt: float) -> bool:
+			sim.updStaff(clerk, dt)
+			var reads: bool = clerk.state == "read"
+			clerk.merge({"state": "idle", "path": [], "rd": null}, true)
+			return reads,
+		"a cleaner with nothing to do takes a walk": func(dt: float) -> bool:
+			sim.updHandy(cleaner, dt)
+			return set_off.call(cleaner),
+		"a patient with no office to go to walks about": func(dt: float) -> bool:
+			lost.merge({"need": "none", "wait": 0.0}, true)
+			sim._pat_seek(lost, dt)
+			return set_off.call(lost),
+		"a patient waiting for an organ walks about": func(dt: float) -> bool:
+			waits.merge({"need": "transplant", "state": "seek", "ow": 0.0, "health": 90.0, "pat": 90.0}, true)
+			sim.updPatient(waits, dt)
+			return set_off.call(waits),
+		"a tired patient takes a soda": func(dt: float) -> bool:
+			thirsty.merge({"drank": false, "pat": 40.0}, true)
+			sim.patRate(thirsty, 1.0, dt)
+			return thirsty.drank}
+	for what: String in cases:
+		var means := []
+		for dt: float in [.05, .0373, .0093]:
+			var time := 0.0
+			var times := 0
+			while times < 200 and time < 100.0 + times * 100.0:
+				time += dt
+				if cases[what].call(dt): times += 1
+			means.append(time / maxf(1.0, times))
+		print("  %s: every %.1f s of game time; on x4 %.1f, on x1 %.1f" % [what, means[0], means[1], means[2]])
+		check(means[0] < 90.0 and absf(means[1] / means[0] - 1.0) < .3 and absf(means[2] / means[0] - 1.0) < .3,
+			"%s as often at any frame rate (every %.1f, %.1f, %.1f s)" % [what, means[0], means[1], means[2]])
 
 func _doctor_romance() -> void:
 	var sim := fresh(4)

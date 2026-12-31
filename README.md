@@ -40,6 +40,8 @@ godot --headless --path . -s res://harness/run_levels.gd -- --smoke --days=10 --
 
 Проверки закрытых углов холла (уборщик, встав на растение или урну, не уходит туда, откуда нет пути ко входу): `godot --headless --path . -s res://harness/check_closed_corner.gd`.
 
+Проверки подсказки о долгом обходе (кабинеты вплотную, проход, мебель в проходе, загрузка): `godot --headless --path . -s res://harness/check_detours.gd`.
+
 Проверки движения, паузы и обхода мебели на ×1/×2/×4: `godot --headless --path . -s res://harness/check_motion.gd`.
 
 Проверки стройки поверх чужих маршрутов (никто не проходит сквозь новые стены): `godot --headless --path . -s res://harness/check_build_over_walkers.gd`.

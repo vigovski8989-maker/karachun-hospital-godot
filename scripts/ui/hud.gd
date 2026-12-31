@@ -65,6 +65,7 @@ var journal_start := 0
 var ghost_info: Label
 var ghost_budget: Label
 var ghost_hint: Label
+var ghost_warning: Label
 var ghost_ok: Button
 var item_rot_btn: Button
 var hud_t = 0.0
@@ -79,6 +80,8 @@ var _inbox_tool_skin := ""
 var _last_speed := -1.0
 var _last_heatmap := "uninitialized"
 const QUEUE_MARKERS := 4
+const ADVICE_DELAY := 12.0
+var _advice_in := 0.0
 var _queue_buttons: Array[Button] = []
 var _queue_alerts: Array[Dictionary] = []
 var _queue_refresh := 0.0
@@ -601,6 +604,9 @@ func tick(dt: float) -> void:
 		if reason == "" and game.ghost_route_hint != "": ghost_hint.text += "\n" + game.ghost_route_hint
 		ghost_hint.tooltip_text = ghost_hint.text
 		ghost_hint.add_theme_color_override("font_color", UIKit.ACCENT if reason == "" else UIKit.DANGER)
+	if build_bar.visible and ghost_warning:
+		ghost_warning.text = game.ghost_detour
+		ghost_warning.visible = game.ghost_detour != ""
 
 func _hud() -> void:
 	var S: Dictionary = sim.S
@@ -730,6 +736,12 @@ func _sync_tutorial_arrow(step: int) -> void:
 	tutorial_arrow.move_to_front()
 	tutorial_arrow.show()
 
+# The goal of a level in words, from its numbers: written into the introductions by hand, it went on naming the old goals.
+func goal_line(goals: Dictionary) -> String:
+	var line := "Цель: вылечено пациентов — %d, накоплено — %s, репутация — %d" % [int(goals.cured), _money(int(goals.money)), int(goals.rep)]
+	if goals.get("value"): line += ", стоимость больницы — %s" % _money(int(goals.value))
+	return line + "."
+
 func _money(value: int) -> String:
 	var digits := str(absi(value))
 	var result := ""
@@ -738,7 +750,21 @@ func _money(value: int) -> String:
 		result += digits[i]
 	return ("−$" if value < 0 else "$") + result
 
+# A hospital saved with a maze of a hall is told about it once, after the notices of loading.
+func _advise_detour(dt: float) -> void:
+	if _advice_in <= 0.0 or modal_bg.visible or sim.S.is_empty(): return
+	_advice_in -= dt
+	if _advice_in > 0.0: return
+	if _pending_notice.get("urgent") or not _pending_fines.is_empty():     # they would push it out
+		_advice_in = 3.0
+		return
+	var detour: Dictionary = game.detours.worst(sim)
+	if detour.is_empty(): return
+	sim.msg("Пациенты ходят в обход: «%s» — %d кл. от входа вместо %d" %
+		[sim.drm(sim.room_by_id(detour.id).type).name, detour.way, detour.straight], false, "detour")
+
 func _msgs(dt := 0.0) -> void:
+	_advise_detour(dt)
 	_notice_clock += dt
 	msg_box.visible = not modal_bg.visible
 	var current := _active_notice()
@@ -797,6 +823,7 @@ func reset_msgs() -> void:
 	_notice_clock = 0.0
 	_queue_refresh = 0.0
 	_queue_alerts.clear()
+	_advice_in = ADVICE_DELAY
 
 # ---------- panel builder ----------
 func _clear(vb: VBoxContainer) -> void:
@@ -1366,7 +1393,7 @@ func _tick_queue_markers(dt: float) -> void:
 		_collect_queue_alerts()
 		var total := _attention_entries().size()
 		var show_dispatch: bool = sim.first_room("dispatch") != null
-		attention_button.visible = not _compact_hud() and (show_dispatch or total > 0)
+		attention_button.visible = not _compact_hud() and (show_dispatch or total > 0 or not game.detours.worst(sim).is_empty())
 		compact_attention.visible = _compact_hud()
 		compact_attention.text = "Сводка %d" % total if total > 0 else "Сводка"
 		attention_button.text = ("Диспетчерская" if show_dispatch else "Требует внимания") + ("  ·  %d" % total if total > 0 else "")
@@ -1452,6 +1479,7 @@ func _attention_caption(action: String) -> String:
 		"dispatch": return "К диспетчерской"
 		"town": return "Календарь города"
 		"room": return "К очереди"
+		"detour": return "Открыть совет"
 		"enteric": return "К эпидкрылу"
 		"power": return "К электросети"
 		"inbox": return "Открыть письмо"
@@ -1475,7 +1503,7 @@ func _open_attention_item(action: String, id := -1) -> void:
 				show_goals()
 		"payroll": show_payroll()
 		"orderly": show_hire("orderly")
-		"dispatch": show_attention()
+		"dispatch", "detour": show_attention()
 		"town": show_town()
 		"power": show_power()
 		"inbox": show_inbox()
@@ -1526,6 +1554,15 @@ func show_attention() -> void:
 		if desk and sim.S.get("last_dispatch"): small("Последнее объявление · " + str(sim.S.last_dispatch))
 	for entry in entries:
 		row(entry.title, _dispatch_actions(entry), entry.detail, null, int(entry.get("priority", 0)) >= 70)
+	var detour: Dictionary = game.detours.worst(sim)     # advice, not a problem: the counter on the button leaves it out
+	if not detour.is_empty():
+		var room = sim.room_by_id(detour.id)
+		h4("Совет")
+		row("Долгий обход", [btn("К кабинету", func(): _open_room(int(room.id)), "teal")],
+			"«%s»: от входа %d кл., напрямую — %d. Чем дольше пациенты идут, тем меньше больница лечит. %s" %
+				[sim.drm(room.type).name, detour.way, detour.straight,
+				"Короткий путь закрыли предметы в холле — их можно продать." if detour.furniture else
+				"Оставляйте между кабинетами проход в две клетки; кабинет можно перестроить."])
 	finish_panel()
 
 func _dispatch_actions(entry: Dictionary) -> Array:
@@ -3093,6 +3130,7 @@ func show_build_bar_room() -> void:
 	ghost_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	ghost_hint.custom_minimum_size.x = 270
 	build_vb.add_child(ghost_hint)
+	_add_ghost_warning()
 	var r1 = _brow()
 	for n in 3:
 		var nn: int = n
@@ -3118,6 +3156,13 @@ func show_build_bar_room() -> void:
 	ghost_ok = _bbtn("Построить", func(): game.ghost_ok(), "grn", UIKit.BUILD_H, 21)
 	r3.add_child(ghost_ok)
 
+func _add_ghost_warning() -> void:
+	ghost_warning = UIKit.label("", 16, UIKit.WARNING, true)
+	ghost_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ghost_warning.custom_minimum_size.x = 270
+	ghost_warning.hide()
+	build_vb.add_child(ghost_warning)
+
 func show_build_bar_item(k: String, is_addon := false) -> void:
 	_bar_open()
 	ghost_info = null
@@ -3129,6 +3174,7 @@ func show_build_bar_item(k: String, is_addon := false) -> void:
 	var hint := UIKit.label(hint_txt, 16, UIKit.MUTED)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	build_vb.add_child(hint)
+	_add_ghost_warning()
 	var r1 = _brow()
 	item_rot_btn = _bbtn(sim.v41RotLbl(), func(): game.item_rotate(); item_rot_btn.text = sim.v41RotLbl(), "", 52, 19)
 	r1.add_child(item_rot_btn)
@@ -3144,6 +3190,7 @@ func show_build_bar_item(k: String, is_addon := false) -> void:
 	r2.add_child(_bbtn("Поставить", func(): game.item_confirm(), "grn", UIKit.BUILD_H, 21))
 
 func _clear_bar() -> void:
+	ghost_warning = null
 	for c in build_vb.get_children():
 		build_vb.remove_child(c); c.queue_free()
 
