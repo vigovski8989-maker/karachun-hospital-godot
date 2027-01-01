@@ -1171,6 +1171,7 @@ var talk_sit_w := 0.0
 var rush_vis = false
 static var _dbg_thru = OS.get_environment("DBG_THRU") != ""
 var vel = Vector3.ZERO
+var pace := 0.0      # m/s he walks at, without the dips of a moment at corners and between two tiles
 var _gait_v := -1.0   # smoothed body travel speed while a walk or jog clip plays (-1 = not walking)
 var _vis_prev := Vector3.INF   # where the body was drawn the frame before last (see body_v in sync)
 var _tgt_travel_prev := 0.0     # the target's planar travel last frame, m
@@ -1267,7 +1268,8 @@ const LEAD := 1.3
 const LEAD_PACE := .6
 static func _ahead_of_sim(sim, e, at: Vector3) -> Vector3:
 	var start := Vector3(float(e.x) + .5, at.y, float(e.y) + .5)
-	if e.get("path") == null or at.distance_to(start) < .015: return Vector3.INF
+	var off := at.distance_to(start)
+	if e.get("path") == null or off < .015: return Vector3.INF
 	var route := [start]
 	var gone := 0.0
 	var mine := -1.0   # m along the route to the body
@@ -1279,7 +1281,7 @@ static func _ahead_of_sim(sim, e, at: Vector3) -> Vector3:
 			var near := Geometry3D.get_closest_point_to_segment(at, from, to)
 			var m := gone + from.distance_to(near)
 			if m > 2.0: break
-			if near.distance_to(at) < .35 and m > .015: mine = m
+			if near.distance_to(at) < minf(.35, off) and m > .015: mine = m     # further than the sim itself: he is behind it
 		gone += from.distance_to(to)
 		if gone > 2.0: break
 	if mine < 0.0: return Vector3.INF
@@ -2556,6 +2558,7 @@ func sync(sim, e: Dictionary, gdt: float, view) -> void:
 		_nav_escape = false
 		_comes_back = false
 	if gdt > 0.0001: vel = vel.lerp((tgt - _prev_tgt) / gdt, ease_k(gdt, 8.3)) if _prev_tgt != Vector3.INF else Vector3.ZERO
+	pace = maxf(Vector2(vel.x, vel.z).length(), pace - .2 * gdt)
 	# Body travel speed for the walk clip, m/s of game time; -1 = unknown (first pose, re-shown, a jump).
 	# This frame's target travel (no lag at a start or a stop) plus what world_view._separate added on
 	# top of the target last frame (sidesteps and their catch-up): `position` still holds where the

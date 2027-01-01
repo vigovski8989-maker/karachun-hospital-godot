@@ -59,6 +59,11 @@ func _run() -> void:
 	_check_inside_routes()
 	_check_way_behind_wall()
 	for speed in [1, 4, 16]: _check_passing(speed)     # 16: x4 at 15 frames a second
+	for speed in [1, 4]:
+		_check_even_walk(speed)
+		_check_in_line(speed)
+		_check_doorway(speed)
+		_check_couple(speed)
 	for speed in [1, 4, 16]: _check_crowd_rests(speed)
 	for fps in [30, 60]:
 		for speed in [1, 2, 4]: _check_avoidance(speed, fps)
@@ -1056,6 +1061,128 @@ func _check_passing(speed: int) -> void:
 		_check(least >= (.45 if case[3] else .5), "two people pass each other %s, not through each other (%.2f m, x%d)" % [case[0], least, speed])
 		_check(crossed == 0, "who is on one side already stays on it: %s (%d frames, x%d)" % [case[0], crossed, speed])
 		_check(slid < maxf(.06, WorldView.SEP_SPEED * gdt), "one who gives way takes steps: %s (%.2f m slid, x%d)" % [case[0], slid, speed])
+		view.queue_free()
+
+# The body goes exactly as the sim does: it used to take every tile for a place it had run ahead to, and hung back at each.
+func _check_even_walk(speed: int) -> void:
+	var sim := _sim()
+	var who: Dictionary = sim.hire("doctor", 0)
+	who.merge({"x": 8.0, "y": 16.0, "yaw": PI / 2, "dir": 0, "state": "idle", "trait": "", "path": sim.path(8, 16, 20, 16)}, true)
+	var view := _view(sim)
+	var gdt := .56 / 30.0 * speed
+	view.sync(0.0)
+	var body: CharPuppet = view.puppets[who.id]
+	var hung := 0
+	var seen := 0
+	var lag := 0.0
+	while not who.path.is_empty():
+		var was := Vector2(body.position.x, who.x)
+		_walk_on(sim, [who], gdt)
+		view.sync(gdt)
+		if who.x < 10.0 or who.x > 17.0: continue
+		seen += 1
+		hung += int(body.position.x - was.x < (who.x - was.y) * .8)
+		lag = maxf(lag, who.x + .5 - body.position.x)
+	_check(seen > 20 and hung == 0, "a walker is drawn at the pace he goes at (%d frames of %d much slower, x%d)" % [hung, seen, speed])
+	_check(lag < .12, "a walker is drawn where he is (%.2f m behind, x%d)" % [lag, speed])
+	view.queue_free()
+
+func _walk_on(sim: Sim, people: Array, gdt: float) -> void:
+	var left := gdt
+	while left > .00001:
+		var part := minf(left, .05)
+		for who in people: sim.move(who, part)
+		left -= part
+
+# One who walks behind another at the same pace stays behind: he does not set out to overtake at every tile.
+func _check_in_line(speed: int) -> void:
+	var sim := _sim()
+	var two := []
+	for i in 2:
+		var who: Dictionary = sim.hire("doctor", 0)
+		who.merge({"x": 8.0 + i * .75, "y": 16.0, "yaw": PI / 2, "dir": 0, "state": "idle", "trait": "", "path": [{"x": 20.0 + i * 3.0, "y": 16.0}]}, true)
+		two.append(who)
+	var view := _view(sim)
+	var gdt := .56 / 30.0 * speed
+	view.sync(0.0)
+	var aside := 0.0
+	while two[1].x < 19.5:
+		_walk_on(sim, two, gdt)
+		view.sync(gdt)
+		for who in two: aside = maxf(aside, absf(view.puppets[who.id].sep_off.z))
+	_check(aside < .06, "two who walk one behind the other do not weave (%.2f m aside, x%d)" % [aside, speed])
+	view.queue_free()
+
+# A couple leaves the staff room while somebody else comes in: three in one doorway, none through another.
+func _check_doorway(speed: int) -> void:
+	var nearest := INF
+	for case: Array in [[0.0, -2.4], [0.0, -1.2], [1.2, -1.2], [1.2, -.4], [1.2, 0.0]]:     # the second one leaves, the third one comes: s later
+		var sim := _sim()
+		sim.S.money = 500000
+		_check(sim.buildRoom({"type": "staffroom", "x": 8, "y": 2, "w": 5, "h": 5, "side": 1}) == null, "the staff room is built")
+		var people := []
+		for i in 3:
+			var who: Dictionary = sim.hire(["doctor", "nurse", "orderly"][i], 0)
+			var x: float = [9.22, 9.78, 18.0][i]
+			who.merge({"portrait": 0, "trait": "", "state": "idle", "x": x, "y": 4.0, "path": sim.path(roundi(x), 4, 18 if i < 2 else 9, 4)}, true)
+			people.append(who)
+		var start := [2.4, 2.4 + case[0], 2.4 + case[1]]
+		var view := _view(sim)
+		var gdt := .56 / 30.0 * speed
+		view.sync(0.0)
+		var least := INF
+		var t := 0.0
+		while t < 14.0 and not people.all(func(who): return who.path.is_empty()):
+			_walk_on(sim, range(3).filter(func(i): return t >= start[i]).map(func(i): return people[i]), gdt)
+			t += gdt
+			view.sync(gdt)
+			for pair in [[0, 1], [0, 2], [1, 2]]: least = minf(least, _apart(view, people[pair[0]], people[pair[1]]))
+		_check(t < 14.0, "all three get through the door")
+		_check(least > .4, "three in a doorway do not walk through each other (%.2f m, %s, x%d)" % [least, case, speed])
+		nearest = minf(nearest, least)
+		view.queue_free()
+	print("  x%d three in a doorway: %.2f m apart" % [speed, nearest])
+
+func _apart(view: WorldView, a: Dictionary, b: Dictionary) -> float:
+	var gap: Vector3 = view.puppets[a.id].position - view.puppets[b.id].position
+	return Vector2(gap.x, gap.z).length()
+
+# The scene in the staff room: the two come close, and never into each other, from the first step to the last.
+func _check_couple(speed: int) -> void:
+	for from: Array in [[1, -1], [-1, 1]]:
+		var sim := _sim()
+		sim.S.money = 500000
+		_check(sim.buildRoom({"type": "staffroom", "x": 8, "y": 2, "w": 5, "h": 5, "side": 1}) == null, "the staff room is built")
+		var two := []
+		for i in 2:
+			var who: Dictionary = sim.hire(["doctor", "nurse"][i], 0)
+			who.merge({"portrait": 0, "sex": "mf"[i], "trait": "", "state": "idle", "x": 10.0 + from[i], "y": 4.0, "path": []}, true)
+			two.append(who)
+		var view := _view(sim)
+		var gdt := .56 / 30.0 * speed
+		view.sync(0.0)
+		_check(Sim.Traits._begin_staffroom_tryst(sim, sim.first_room("staffroom"), two[0], two[1]), "the scene begins")
+		var least := INF
+		var met := false
+		var facing := true
+		var t := 0.0
+		while sim.S.get("tryst_scene") != null and t < 40.0:
+			var left := gdt
+			while left > .00001:
+				var part := minf(left, .05)
+				sim.S.t += part
+				for who in two: Sim.Traits.tick_staff_individual(sim, who, part)
+				Sim.Traits.tick_romance_and_tryst(sim, part)
+				left -= part
+			t += gdt
+			view.sync(gdt)
+			least = minf(least, _apart(view, two[0], two[1]))
+			var scene = sim.S.get("tryst_scene")
+			if scene == null or scene.phase != "active" or sim.S.t < float(scene.until) - 1.0: continue
+			met = met or _apart(view, two[0], two[1]) < .7
+			facing = facing and (two[0].dir == 0) == (two[0].x < two[1].x) and two[0].dir != two[1].dir
+		_check(met and facing, "the two stand close, face to face (x%d)" % speed)
+		_check(least > .45, "the two are never one in the other (%.2f m, x%d)" % [least, speed])
 		view.queue_free()
 
 # The front wall has no tile of its own: the way from one place in the hall to another must not lead over the apron outside,

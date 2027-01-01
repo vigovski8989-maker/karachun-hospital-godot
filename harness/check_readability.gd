@@ -26,6 +26,7 @@ func _run() -> void:
 		await _names(view)
 	_made_beforehand()
 	await _said()
+	await _said_on_the_sofa()
 	await _lab_stools()
 	await _ambulance_plate()
 	await _fine_is_shown()
@@ -196,6 +197,59 @@ func _said() -> void:
 			var line := answers.caption_size * answers.break_caption.pixel_size * root.size.x / StatusBubbles.short_side
 			_check(not Rect2(foot - Vector2(line.x * .5, line.y), line).has_point(game.cam.unproject_position(asks.head_world())), "zoom %d, %s apart: no line over the face of the other" % [zoom, beside])
 
+# Close up, where the camera is not at all a parallel one: two talk on the sofa, and one of them gets up in the middle of it.
+func _said_on_the_sofa() -> void:
+	root.size = Vector2i(540, 1200)
+	for i in 3: await process_frame
+	for zoom in [6.0, 8.0, 14.0]:
+		game.start_level(0, false)
+		sim = game.sim
+		sim.S.money = 500000
+		sim.S.staff = []
+		sim.S.pats = []
+		var built := false
+		for y in range(2, int(sim.S.h) - 6):
+			for x in range(2, int(sim.S.w) - 6):
+				if not built: built = sim.buildRoom({"type": "staffroom", "x": x, "y": y, "w": 5, "h": 5, "side": 0}) == null
+		_check(built, "the staff room is built")
+		if not built: return
+		var lounge: Dictionary = sim.first_room("staffroom")
+		var two := []
+		for i in 2:
+			var who: Dictionary = sim.hire("nurse", 0)
+			who.merge({"portrait": 0, "trait": "", "fat": 60.0, "x": lounge.x + 1.0 + i, "y": lounge.y + 2.0, "path": []}, true)
+			var seat: Dictionary = sim.restSpot(lounge, who)
+			sim.goTo(who, seat.x, seat.y)
+			who.state = "torest"
+			two.append(who)
+		game.view.audit_all = true
+		game.cam.focus = Vector3(lounge.x + 2.5, 0, lounge.y + 2.5)
+		game.cam.zoom = zoom
+		game.cam.apply()
+		var gdt := .56 / 30.0
+		var on := func() -> void:
+			for who in two:
+				sim.updStaff(who, gdt)
+				if who.get("vs"): sim.tickVs(who, gdt)
+			sim.S.t += gdt
+			game.view.sync(gdt)
+		for i in 700:
+			if two.all(func(who): return who.get("vs") and who.vs.ph == "sat"): break
+			for who in two: who.fat = 60.0
+			on.call()
+		_check(two.all(func(who): return who.get("vs") and who.vs.ph == "sat"), "both sit on the sofa")
+		two[0].break_line = "Ночью опять был полный коридор."     # two rows each
+		two[1].break_line = "Бывало и хуже, зато нам доверяют."
+		for i in 170:
+			if i == 30:
+				sim.leaveSeat(two[1])
+				two[1].fat = 0.0
+			two[0].fat = 60.0
+			on.call()
+			if i % 10 == 0: await process_frame
+			if i > 10 and i % 5 == 0: _lines_apart("zoom %d, on the sofa" % zoom)
+		_check(_lines_apart("zoom %d, on the sofa" % zoom) == 2, "zoom %d: both lines on the sofa are seen" % zoom)
+
 # how many lines are said over heads; they can be read, and cover neither one another nor the marks of others
 func _lines_apart(at: String) -> int:
 	var rects: Array[Rect2] = []
@@ -348,20 +402,21 @@ func _marks(view: String) -> void:
 
 # How near two marks are, in widths; from .7 on no picture is covered. A small one on a rim may come nearer: it is smaller.
 func _nearest_marks() -> float:
-	var right: Vector3 = game.cam.global_basis.x
-	var up: Vector3 = game.cam.global_basis.y
-	var at := []     # the middle on the screen plane, the size, whose
+	var right: Vector3 = game.cam.global_basis.x * StatusBubbles.mark_width()
+	var at := []     # the middle on the screen, the width there, whose
 	for p: CharPuppet in game.view.puppets.values():
 		if not p.mark_on: continue
 		var mark := p.mark_sprite().global_position
-		at.append([Vector2(mark.dot(right), mark.dot(up)), p.mark_size, p])
+		var here: Vector2 = game.cam.unproject_position(mark)
+		var wide: float = here.distance_to(game.cam.unproject_position(mark + right))
+		at.append([here, p.mark_size * wide, p])
 		var pip := p.th_bubble.global_position if p.mark_pip else Vector3.ZERO
-		if p.mark_pip: at.append([Vector2(pip.dot(right), pip.dot(up)), CharPuppet.MARK_PIP, p])
+		if p.mark_pip: at.append([game.cam.unproject_position(pip), CharPuppet.MARK_PIP * wide, p])
 	var least := INF
 	for i in at.size():
 		for j in range(i + 1, at.size()):
 			if at[i][2] != at[j][2]: least = minf(least, at[i][0].distance_to(at[j][0]) / (at[i][1] + at[j][1]) * 2.0)
-	return least / StatusBubbles.mark_width()
+	return least
 
 # Every mark can be read, and they stop moving: five people on one tile with a tight row next to them, and a queue of
 # thirteen as it stands at the laboratory, several to a tile.
@@ -386,7 +441,7 @@ func _crowd(places: Array, who: String, queue := false) -> void:
 		nurse.fat = 85.0
 		_check(sim.buildRoom({"type": "gp", "x": 15, "y": 9, "w": 6, "h": 5, "side": 0}) == null, "the office of the queue is built")
 	game.cam.focus = Vector3(18, 0, 15)
-	for zoom in [10.0, 16.0, 22.0]:
+	for zoom in [7.0, 10.0, 16.0, 22.0]:
 		game.cam.zoom = zoom
 		game.cam.apply()
 		await _settle(150)

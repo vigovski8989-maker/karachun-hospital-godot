@@ -60,6 +60,7 @@ func _test_traits_and_romances() -> void:
 	var sr := build(sim, "staffroom")
 	var n1: Dictionary = sim.hire("nurse", 0)
 	n1.trait = "gossip"
+	doc.sex = "m"; n1.sex = "f"
 	doc.state = "rest"; doc.x = float(sr.x + 1); doc.y = float(sr.y + 1); doc.fat = 60.0
 	n1.state = "rest"; n1.x = float(sr.x + 1); n1.y = float(sr.y + 1); n1.fat = 60.0
 	var saw_romance := false

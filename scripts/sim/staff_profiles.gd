@@ -171,6 +171,15 @@ static func variant_sex(role: String, variant: int) -> String:
 	var arr: Array = VARIANT_SEX.get(role, ["m"])
 	return str(arr[posmod(variant, arr.size())])
 
+# A romance begins only between a man and a woman. Who is who goes by what the player sees: where an old save has no
+# "sex", by the portrait the model is made from.
+static func man_and_woman(a: Dictionary, b: Dictionary) -> bool:
+	return _seen_as_woman(a) != _seen_as_woman(b)
+
+static func _seen_as_woman(member: Dictionary) -> bool:
+	if str(member.get("sex", "")) in ["m", "f"]: return member.sex == "f"
+	return variant_sex(str(member.get("type", "")), portrait_variant(member)) == "f"
+
 static func staff_type_title(entry: Dictionary, role_override := "", sim = null) -> String:
 	var role: String = role_override if role_override != "" else str(entry.get("type", "doctor"))
 	if role == "nurse" and not is_female(entry):

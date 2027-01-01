@@ -250,13 +250,13 @@ static func tick_staff_quirks(sim, dt: float) -> void:
 				if not near_bin and sim.S.litter.size() < 24 and _hash_f("slob:%d:%d" % [int(s.id), int(now)]) < 0.45:
 					sim.S.litter.append({"x": float(s.x), "y": float(s.y)})
 					TraitBehaviors.set_bubble(s, "🧃 Упс, стаканчик выпал…", now, 3.0)
-	# Upgrade staffroom banter into occasional office romances!
+	# Upgrade staffroom banter of a man and a woman into occasional office romances!
 	var scene = sim.S.get("break_scene")
 	if scene and not scene.get("romance_checked"):
 		scene.romance_checked = true
 		var a = sim.staff_by_id(scene.first)
 		var b = sim.staff_by_id(scene.second)
-		if a and b:
+		if a and b and StaffProfiles.man_and_woman(a, b):
 			var chance := 0.32
 			if str(a.get("trait", "")) == "gossip" or str(b.get("trait", "")) == "gossip":
 				chance = 0.65

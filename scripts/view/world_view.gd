@@ -1146,7 +1146,6 @@ var _marks_wait := 0
 func _spread_marks() -> void:
 	if cam == null: return
 	var ease := 1.0 - exp(-8.0 * clampf(get_process_delta_time(), .004, .1))
-	var up: Vector3 = cam.global_basis.y
 	var marked: Array[CharPuppet] = []
 	for p: CharPuppet in puppets.values():
 		if not p.visible or not p.mark_on: continue
@@ -1155,30 +1154,53 @@ func _spread_marks() -> void:
 	_marks_wait -= 1
 	if _marks_wait <= 0:
 		_marks_wait = 6
-		var right: Vector3 = cam.global_basis.x
+		_look_through_cam()
 		var w := StatusBubbles.mark_width()
 		var queue := []
 		for p in marked:
 			var own := p.mark_at - Vector3(0, maxf(0.0, p.mark_lift) / .7, 0)
-			var spot := Vector2(own.dot(right), own.dot(up))
+			var spot := _seen_at(own)
+			spot.x = _seen_at(own + Vector3(0, p.mark_lift_to / .7, 0)).x
 			# from the lowest up; the order changes only when somebody has really moved, or neighbours would keep swapping
 			if p.mark_lift < 0.0 or absf(spot.y - p.mark_row) > w * .25: p.mark_row = spot.y
-			queue.append([p.mark_row, p.eid, spot, p])
+			queue.append([p.mark_row, p.eid, spot, p, own])
 		queue.sort_custom(func(a, b): return a[0] < b[0] if a[0] != b[0] else a[1] < b[1])
 		var placed: Array[Vector3] = []     # discs already there: the middle and the radius
 		for row in queue:
-			var own: Vector2 = row[2]
+			var own := Vector2(row[2].x, row[2].y)
 			var p: CharPuppet = row[3]
-			var discs: Array[Vector3] = [Vector3(0, 0, w * .47 * p.mark_size)]
-			if p.mark_pip: discs.append(Vector3(CharPuppet.MARK_PIP_AT.x, CharPuppet.MARK_PIP_AT.y, CharPuppet.MARK_PIP * .47) * w)
-			var lift := minf(_clear_lift(own, 0.0, discs, placed), w * MARK_LIFT_MAX)
+			var wide: float = w * row[2].z
+			var discs: Array[Vector3] = [Vector3(0, 0, wide * .47 * p.mark_size)]
+			if p.mark_pip: discs.append(Vector3(CharPuppet.MARK_PIP_AT.x, CharPuppet.MARK_PIP_AT.y, CharPuppet.MARK_PIP * .47) * wide)
+			var lift := minf(_clear_lift(own, 0.0, discs, placed), wide * MARK_LIFT_MAX)
 			# a mark keeps the place it has while nobody took it and the free one is not much lower
-			if p.mark_lift >= 0.0 and absf(p.mark_lift_to - lift) < w * .6 and _clear_lift(own, p.mark_lift_to, discs, placed) < p.mark_lift_to + w * .04: lift = p.mark_lift_to
+			var now := _seen_at(row[4] + Vector3(0, p.mark_lift_to / .7, 0)).y - own.y
+			if p.mark_lift >= 0.0 and absf(now - lift) < wide * .6 and _clear_lift(own, now, discs, placed) < now + wide * .04: lift = now
 			for d in discs: placed.append(Vector3(own.x + d.x, own.y + lift + d.y, d.z))
-			p.mark_lift_to = lift
-			if p.mark_lift < 0.0: p.mark_lift = lift
+			p.mark_lift_to = maxf(0.0, _up_to(row[4], own.y + lift)) * .7
+			if p.mark_lift < 0.0: p.mark_lift = p.mark_lift_to
 	for p in marked:
 		if p.mark_lift >= 0.0: p.mark_lift = lerpf(p.mark_lift, p.mark_lift_to, ease)
+
+# The camera is not a parallel one: close up, and the more so near the edge of the screen, places measured along its axes
+# would not be where they are seen. So they are taken as it sees them: across and up from the middle, in metres at the
+# distance it looks at. z: how much larger than there a metre is drawn at this place.
+var _cam_space := Transform3D.IDENTITY
+var _cam_far := 0.0     # 0: a parallel camera
+func _look_through_cam() -> void:
+	_cam_space = cam.global_transform.affine_inverse()
+	_cam_far = cam.size * .5 / tan(deg_to_rad(cam.fov * .5)) if cam.projection == Camera3D.PROJECTION_PERSPECTIVE else 0.0
+
+func _seen_at(at: Vector3) -> Vector3:
+	var c := _cam_space * at
+	var large := _cam_far / maxf(.5, -c.z) if _cam_far > 0.0 else 1.0
+	return Vector3(c.x * large, c.y * large, large)
+
+# how many metres this place has to go up in the world to be seen at the height `y`
+func _up_to(at: Vector3, y: float) -> float:
+	var c := _cam_space * at
+	var up := _cam_space.basis.y
+	return (y - c.y) / up.y if _cam_far <= 0.0 else (-y * c.z - c.y * _cam_far) / (up.y * _cam_far + y * up.z)
 
 # Lines said over heads are big enough to read, so two people talking side by side would have one line over the other. They
 # stand as in a chat, the answer under the question, and cover neither the heads of the talkers nor anybody's mark. A line
@@ -1188,8 +1210,6 @@ const CAPTION_RISE_MAX := 7.0     # in letters
 func _part_captions() -> void:
 	if cam == null: return
 	var ease := 1.0 - exp(-8.0 * clampf(get_process_delta_time(), .004, .1))
-	var right: Vector3 = cam.global_basis.x
-	var up: Vector3 = cam.global_basis.y
 	var said: Array[CharPuppet] = []
 	for p: CharPuppet in puppets.values():
 		if not p.visible or not p.caption_on: continue
@@ -1200,29 +1220,33 @@ func _part_captions() -> void:
 	var w := StatusBubbles.mark_width()
 	var marks := []
 	for p: CharPuppet in puppets.values():
-		if p.visible and p.mark_on: marks.append([p, Rect2(p.mark_at.dot(right) - w * .4, p.mark_at.dot(up) - w * .4, w * .8, w * .8)])
+		if not p.visible or not p.mark_on: continue
+		var mark := _seen_at(p.mark_at)
+		marks.append([p, Rect2(mark.x - w * .4 * mark.z, mark.y - w * .4 * mark.z, w * .8 * mark.z, w * .8 * mark.z)])
 	for p in said:
-		var head := p.head_world()
-		marks.append([p, Rect2(head.dot(right) - .16, head.dot(up) - .1, .32, .3)])
+		var head := _seen_at(p.head_world())
+		marks.append([p, Rect2(head.x - .16 * head.z, head.y - .1 * head.z, .32 * head.z, .3 * head.z)])
 	var letter := StatusBubbles.caption_pixel() * StatusBubbles.CAPTION_FONT
 	var taken: Array[Rect2] = []
 	for p in said:
-		var size := p.caption_size * p.break_caption.pixel_size
 		var own: Vector3 = p.break_caption.global_position - Vector3(0, p.caption_lift_now, 0)
-		var rect := Rect2(own.dot(right) - size.x * .5, own.dot(up), size.x, size.y).grow(letter * .15)
+		var foot := _seen_at(own)
+		var drawn := _seen_at(own + Vector3(0, p.caption_lift_to, 0))
+		var size := p.caption_size * p.break_caption.pixel_size * drawn.z
+		var rect := Rect2(drawn.x - size.x * .5, foot.y, size.x, size.y).grow(letter * .15)
 		var others: Array[Rect2] = taken.duplicate()
 		for row in marks:
 			if row[0] != p: others.append(row[1])
 		var most := letter * CAPTION_RISE_MAX * (.8 if p.caption_waits else 1.0)     # not in and out while somebody walks by
 		var rise := _clear_rise(rect, others, most)
 		# it keeps the place it has until there is plenty of room lower down, or a nod would send it up and down
-		var now := p.caption_lift_to * up.y
+		var now := drawn.y - foot.y
 		if not p.caption_waits and rise < now and _clear_rise(Rect2(rect.position + Vector2(0, now), rect.size).grow(-letter * .2), others, most) == 0.0 \
 			and _clear_rise(rect.grow(letter * .5), others, most) > rise + letter: rise = now
 		var waited := p.caption_waits
 		p.caption_waits = rise > most
 		if p.caption_waits: continue
-		p.caption_lift_to = rise / up.y     # it goes up in the world, and the camera sees that from above
+		p.caption_lift_to = _up_to(own, foot.y + rise)     # it goes up in the world, and the camera sees that from above
 		if waited: p.caption_lift = p.caption_lift_to
 		rect.position.y += rise
 		taken.append(rect)
@@ -1285,6 +1309,7 @@ func _separate(gdt: float) -> void:
 		fixed.append(p.is_fixed())
 		arr.append(p)
 	var push = {}
+	_ways.clear()
 	for i in arr.size():
 		var a: CharPuppet = arr[i]
 		var cell := cells[i]
@@ -1329,13 +1354,13 @@ func _separate(gdt: float) -> void:
 		p.sep_v = p.sep_v.move_toward(((tgt - p.sep_off) / maxf(SEP_EASE, gdt)).limit_length(SEP_SPEED), SEP_ACC * gdt)
 		var offset: Vector3 = p.sep_off + p.sep_v * gdt
 		var final_pos: Vector3 = base + _free_push(base, offset)
+		# Even if an existing sidestep is invalidated by a doorway or by the bed he goes to, don't
+		# snap the offset away. Retreat onto the existing safe walking path.
+		var prev: Vector3 = p.previous_visual_position
+		var raw_old: Vector3 = p.previous_walk_position
+		var budget := raw_old.distance_to(base) + max_shift
+		final_pos = prev.move_toward(final_pos, budget)
 		if p.cue_vs == null:
-			# Even if an existing sidestep is invalidated by a doorway, don't
-			# snap the offset away. Retreat onto the existing safe walking path.
-			var prev: Vector3 = p.previous_visual_position
-			var raw_old: Vector3 = p.previous_walk_position
-			var budget := raw_old.distance_to(base) + max_shift
-			final_pos = prev.move_toward(final_pos, budget)
 			var tile := CharPuppet._tile_at(prev)
 			if not p._nav_los(self, prev, final_pos, tile, 0.0):
 				final_pos = prev.move_toward(raw_old, budget)
@@ -1372,7 +1397,7 @@ func _clear_way(ride: Dictionary, arr: Array, fixed: Array[bool], push: Dictiona
 # their places on the route alone, both were often sent to the same side and went through each other.
 func _keep_apart(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Dictionary) -> void:
 	var tryst = sim.S.get("tryst_scene") if sim != null else null
-	if tryst is Dictionary:
+	if tryst is Dictionary and tryst.get("phase") == "active":     # on the way there they are two people like any others
 		var two := [int(tryst.get("a", -1)), int(tryst.get("b", -1))]
 		if int(a.eid) in two and int(b.eid) in two: return
 	var base := (b.position - a.position) * Vector3(1, 0, 1)
@@ -1385,16 +1410,19 @@ func _keep_apart(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Diction
 	if sa + sb <= 0.0: return
 	var all := sa + sb
 	var out := Vector3.ZERO     # b goes this way, a the other
-	var closing: Vector3 = a.vel - b.vel
-	if closing.dot(n) > .15 and not (a.pushing or b.pushing):   # _clear_way sees to those in front of a stretcher
-		var side := Vector3(-closing.z, 0, closing.x).normalized()
-		var miss := drawn.dot(side)
-		if absf(miss) < SIDE_HELD:
-			var turn := _turn_past(a, b, side) - _turn_past(b, a, side)
-			if absf(turn) > .2: miss = -turn
-		if miss < -.02 or (miss <= .02 and a.eid < b.eid): side = -side
-		out = side * clampf(MIN_SEP - base.dot(side), 0.0, 1.0) * clampf((LOOK_SEP - d) / (LOOK_SEP - 1.0), 0.0, 1.0)
-		n -= side * n.dot(side)
+	if (_walks(a) or _walks(b)) and not (a.pushing or b.pushing):   # _clear_way sees to those in front of a stretcher
+		_foresee(a, b)
+		if _meet_in > .05 and _meet_at.length() < (minf(MIN_SEP, base.length() - MEETS) if a.vel.dot(b.vel) > 0.0 else MIN_SEP):
+			var side := Vector3(-_meet_way.z, 0, _meet_way.x)
+			var apart := _meet_at.dot(side)
+			var miss := apart + (b.sep_off - a.sep_off).dot(side)
+			if absf(apart) > SIDE_HELD and _meet_in > SIDE_LATE: miss = apart     # their ways decide, and there is time
+			if absf(miss) < SIDE_HELD:
+				var turn := _turn_past(a, b, side) - _turn_past(b, a, side)
+				if absf(turn) > .2: miss = -turn
+			if miss < -.02 or (miss <= .02 and a.eid < b.eid): side = -side
+			out = side * clampf(MIN_SEP - _meet_at.dot(side), 0.0, 1.0) * clampf((LOOK_SEP - d) / (LOOK_SEP - 1.0), 0.0, 1.0)
+			n -= side * n.dot(side)
 	out += n * clampf(MIN_SEP - base.dot(n), 0.0, 1.0) * clampf((MIN_SEP + SEP_FADE - d) / SEP_FADE, 0.0, 1.0)
 	if out.is_zero_approx(): return
 	if _walks(a): b.passed_by = true
@@ -1410,6 +1438,72 @@ func _keep_apart(a: CharPuppet, b: CharPuppet, fa: bool, fb: bool, push: Diction
 	push[b] = push.get(b, Vector3.ZERO) + gb
 
 func _walks(p: CharPuppet) -> bool: return p.vel.length_squared() > .09
+
+# Where the two come nearest to each other if both go on along their routes: b from a, in how many seconds, and the way b
+# goes as a sees it. Their speeds of this moment do not tell: one who slows down at a corner is not being overtaken, and
+# one who is about to turn off is not in the way.
+const FORESEE := 8           # steps ...
+const FORESEE_STEP := .2     # ... of so many s
+const MEETS := .15           # m nearer than now, or two who go the same way are not meeting: at the same pace one stays behind the other
+const SIDE_LATE := .5        # s before they meet: too late to change sides
+const CRUISE := 1.4          # m/s: who walks slower than this is at a corner and will be up to it again
+var _ways := {}              # CharPuppet -> his places at every step, worked out once a frame
+var _meet_at := Vector3.ZERO
+var _meet_in := 0.0
+var _meet_way := Vector3.RIGHT
+func _foresee(a: CharPuppet, b: CharPuppet) -> void:
+	var wa := _way_on(a)
+	var wb := _way_on(b)
+	var from := wb[0] - wa[0]
+	_meet_at = from
+	_meet_in = 0.0
+	var best := from.length_squared()
+	for i in FORESEE:
+		var to := wb[i + 1] - wa[i + 1]
+		var go := to - from
+		var run := go.length_squared()
+		if run > .000001:
+			var k := clampf(-from.dot(go) / run, 0.0, 1.0)
+			var at := from + go * k
+			if at.length_squared() < best - .0001:
+				best = at.length_squared()
+				_meet_at = at
+				_meet_in = (i + k) * FORESEE_STEP
+				_meet_way = go / sqrt(run)
+		from = to
+
+func _way_on(p: CharPuppet) -> PackedVector3Array:
+	if _ways.has(p): return _ways[p]
+	var way := PackedVector3Array()
+	var at := Vector3(p.position.x, 0, p.position.z)
+	if not _walks(p):
+		way.resize(FORESEE + 1)
+		way.fill(at)
+		_ways[p] = way
+		return way
+	way.append(at)
+	var points: Array = p.seat_way() if p.cue_vs != null else (p.route if p.route != null else [])
+	var stride := maxf(p.pace, CRUISE) * FORESEE_STEP
+	var next := 0
+	for i in FORESEE:
+		if points.is_empty():
+			at += Vector3(p.vel.x, 0, p.vel.z) * FORESEE_STEP
+		else:
+			var left := stride
+			while left > .0001 and next < points.size():
+				var goal: Vector3 = points[next] if points[next] is Vector3 else Vector3(float(points[next].x) + .5, 0, float(points[next].y) + .5)
+				var go := Vector3(goal.x - at.x, 0, goal.z - at.z)
+				var far := go.length()
+				if far <= left:
+					at = Vector3(goal.x, 0, goal.z)
+					left -= far
+					next += 1
+				else:
+					at += go * (left / far)
+					left = 0.0
+		way.append(at)
+	_ways[p] = way
+	return way
 
 # those on their way walk round those who stand
 const STAND_SHARE := .3

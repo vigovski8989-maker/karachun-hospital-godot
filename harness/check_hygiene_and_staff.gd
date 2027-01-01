@@ -5,6 +5,7 @@ func _run() -> void:
 	_toilet_and_cleanup()
 	_corridor_and_staff()
 	_doctor_romance()
+	_couples()
 	_chances_by_game_time()
 	print("HYGIENE_AND_STAFF_CHECK: ", "OK" if failures == 0 else failures)
 	quit(failures)
@@ -156,6 +157,7 @@ func _doctor_romance() -> void:
 	var doctor: Dictionary = sim.hire("doctor", 0)
 	var nurse: Dictionary = sim.hire("nurse", 0)
 	doctor.sex = "f"
+	nurse.sex = "m"
 	doctor.trait = "amorous"
 	var spot := sim.doorOut(lounge)
 	for worker in [doctor, nurse]:
@@ -169,3 +171,70 @@ func _doctor_romance() -> void:
 	check(TraitBehaviors._begin_staffroom_tryst(sim, lounge, doctor, nurse), "doctor and nurse can use the existing private staffroom scene")
 	var tr: Dictionary = sim.S.get("tryst_scene", {})
 	check(tr.get("a") == doctor.id and tr.get("b") == nurse.id, "staffroom scene preserves the selected participants")
+
+# Every way a romance can begin (in the hall, in the staff room, on its sofa) takes a man and a woman only, and goes on
+# doing so. The portrait alone tells who is who in a save made before "sex" was stored.
+func _couples() -> void:
+	var people := {"m": ["doctor", 0], "f": ["doctor", 4], "nurse m": ["nurse", 2], "nurse f": ["nurse", 0], "handyman": ["handyman", 0]}
+	for pair: Array in [["m", "m"], ["f", "f"], ["nurse f", "nurse f"], ["m", "nurse m"], ["f", "nurse f"], ["handyman", "nurse m"], ["handyman", "m"],
+			["m", "f"], ["m", "nurse f"], ["nurse m", "f"], ["handyman", "nurse f"]]:
+		for old_save in [false, true]:
+			var sim := fresh(4)
+			var lounge := build(sim, "staffroom")
+			if lounge.is_empty(): return
+			sim.S.cured = 20
+			var two := []
+			for who: String in pair:
+				var worker: Dictionary = sim.hire(people[who][0], 0)
+				worker.portrait = people[who][1]
+				worker.sex = StaffProfiles.variant_sex(worker.type, worker.portrait)
+				if old_save: worker.erase("sex")
+				worker.trait = "amorous"
+				two.append(worker)
+			var a: Dictionary = two[0]
+			var b: Dictionary = two[1]
+			var meant: bool = StaffProfiles.variant_sex(a.type, a.portrait) != StaffProfiles.variant_sex(b.type, b.portrait)
+			var hall: Dictionary = sim.doorOut(lounge)
+			var began := {"in the hall": false, "in the staff room": false, "on the sofa": false, "when invited": false}
+			for i in 60:
+				TraitBehaviors.restore(sim)
+				sim.S.erase("romance_quiet_until")
+				for worker in two: worker.merge({"flirt_cd": 0.0, "x": float(hall.x), "y": float(hall.y), "state": "idle", "path": []}, true)
+				sim.S.t = (i + 1) * 9.0
+				TraitBehaviors.tick_romance_and_tryst(sim, .05)
+				began["in the hall"] = began["in the hall"] or a.has("flirt_with") or b.has("flirt_with")
+				TraitBehaviors.restore(sim)
+				sim.S.erase("romance_quiet_until")
+				for worker in two: worker.merge({"flirt_cd": 0.0, "x": lounge.x + 1.0, "y": lounge.y + 1.0, "state": "rest", "path": []}, true)
+				sim.S.t += 2.0
+				TraitBehaviors.tick_romance_and_tryst(sim, .05)
+				began["in the staff room"] = began["in the staff room"] or sim.S.has("tryst_scene")
+				TraitBehaviors.restore(sim)
+				for worker in two: worker.state = "rest"
+				sim.S.break_scene = null
+				sim.S.break_next = 0.0
+				Sim.Expansion.staff_break(sim)
+				var quiet: String = str(a.get("break_line", "")) + str(b.get("break_line", ""))
+				TycoonSystems.tick_staff_quirks(sim, .05)
+				began["on the sofa"] = began["on the sofa"] or str(a.get("break_line", "")).begins_with("\u2764")
+				if not meant: check(quiet != "" and not ("\u0443\u043b\u044b\u0431\u043a\u0430" in quiet.to_lower()), "colleagues chat, they do not court (%s)" % quiet)
+			TraitBehaviors.restore(sim)
+			for worker in two: worker.state = "idle"
+			began["when invited"] = TraitBehaviors._begin_staffroom_tryst(sim, lounge, a, b)
+			for way in began:
+				if meant and way == "in the hall" and a.type == "handyman" and b.type == "doctor": continue
+				check(began[way] == meant, "%s + %s%s: a romance %s %s" % [pair[0], pair[1], " (old save)" if old_save else "", "begins" if meant else "never begins", way])
+	# someone of the same sex nearby is passed over, the search goes on
+	var sim := fresh(4)
+	var lounge := build(sim, "staffroom")
+	if lounge.is_empty(): return
+	var spot: Dictionary = sim.doorOut(lounge)
+	var crowd := []
+	for who in [["doctor", 0], ["nurse", 2], ["nurse", 0]]:
+		var worker: Dictionary = sim.hire(who[0], 0)
+		worker.merge({"portrait": who[1], "sex": StaffProfiles.variant_sex(who[0], who[1]), "trait": "", "x": float(spot.x), "y": float(spot.y), "state": "idle"}, true)
+		crowd.append(worker)
+	crowd[0].trait = "amorous"
+	sim.S.t = 50.0
+	TraitBehaviors.tick_romance_and_tryst(sim, .05)
+	check(crowd[0].get("flirt_with") == crowd[2].id and not crowd[1].has("flirt_with"), "a man in the way does not keep the doctor from the nurse behind him")

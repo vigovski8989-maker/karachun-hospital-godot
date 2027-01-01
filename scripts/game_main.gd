@@ -216,6 +216,7 @@ func _ready() -> void:
 				var handy_d: Dictionary = sim.hire("handyman", 0)
 				handy_d.trait = "amorous"
 				var nurse_d: Dictionary = sim.hire("nurse", 0)
+				nurse_d.merge({"sex": "f", "portrait": 0}, true)
 				var doc_intruder: Dictionary = sim.hire("doctor", 0)
 				doc_intruder.trait = "coffee_addict"
 				if TraitBehaviors._begin_staffroom_tryst(sim, sr_d, handy_d, nurse_d):

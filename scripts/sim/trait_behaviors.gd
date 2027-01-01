@@ -450,7 +450,7 @@ static func tick_staff_individual(sim, s: Dictionary, dt: float) -> bool:
 				s.x = lerpf(float(s.x), tx, minf(1.0, dt * 6.0))
 				s.y = lerpf(float(s.y), ty, minf(1.0, dt * 6.0))
 				s.path = []
-				s.dir = 0 if sid == int(tr.get("a", -1)) else 2
+				s.dir = 0 if tx < float(tr.ax) + float(tr.bx) - tx else 2     # face to face
 			return true
 	return false
 
@@ -468,8 +468,10 @@ static func _urgent_at_post(sim, room: Dictionary) -> bool:
 			if p and (p.get("emg") or p.health < 55.0): return true
 	return false
 
+const TRYST_GAP := 0.56     # m between the two: in each other's arms, not in each other
 static func _begin_staffroom_tryst(sim, sr: Dictionary, first: Dictionary, second: Dictionary) -> bool:
 	if first.id == second.id or sim.S.get("tryst_scene") != null: return false
+	if not StaffProfiles.man_and_woman(first, second): return false
 	for person in [first, second]:
 		var post = sim.room_by_id(person.get("room"))
 		if person.state not in ["idle", "goto", "rest", "torest", "coffee", "tocoffee"] or sim.staff_engaged(person) or (post and _urgent_at_post(sim, post)):
@@ -480,10 +482,20 @@ static func _begin_staffroom_tryst(sim, sr: Dictionary, first: Dictionary, secon
 		for x in range(int(sr.x) + 1, int(sr.x + sr.w) - 1):
 			if sim.walk(x, y): tiles.append(Vector2i(x, y))
 	tiles.sort_custom(func(a, b): return (a - center).length_squared() < (b - center).length_squared())
-	for spot in tiles:
-		var first_path = sim.path(first.x, first.y, spot.x, spot.y)
-		var second_path = sim.path(second.x, second.y, spot.x, spot.y)
+	# Each has a tile of his own and the two stand close on either side of the line between them: on one tile they would walk
+	# into each other. Where no two free tiles lie side by side, they share one.
+	var places: Array = []
+	for left in tiles:
+		if left + Vector2i.RIGHT in tiles: places.append([left, left + Vector2i.RIGHT])
+	for spot in tiles: places.append([spot, spot])
+	for place in places:
+		# whoever is nearer takes the nearer side, so that they do not cross on the way
+		if (Vector2(first.x - second.x, first.y - second.y)).dot(Vector2(place[1] - place[0])) > 0.0: place = [place[1], place[0]]
+		var first_path = sim.path(first.x, first.y, place[0].x, place[0].y)
+		var second_path = sim.path(second.x, second.y, place[1].x, place[1].y)
 		if first_path == null or second_path == null: continue
+		var middle := (float(place[0].x) + float(place[1].x)) * .5
+		var aside := TRYST_GAP * (.5 if place[0].x > place[1].x else -.5)
 		for person in [first, second]:
 			sim.clearSeat(person)
 			person.oa = null
@@ -499,8 +511,8 @@ static func _begin_staffroom_tryst(sim, sr: Dictionary, first: Dictionary, secon
 		var travel := maxf(12.0, maxi(first_path.size(), second_path.size()) * 0.95 + 6.0)
 		sim.S.tryst_scene = {
 			"room": int(sr.id), "a": int(first.id), "b": int(second.id),
-			"ax": float(spot.x) - 0.18, "ay": float(spot.y),
-			"bx": float(spot.x) + 0.18, "by": float(spot.y),
+			"ax": middle + aside, "ay": float(place[0].y),
+			"bx": middle - aside, "by": float(place[1].y),
 			"phase": "approach", "until": sim.S.t + travel,
 			"next_heart": 0.0, "throw_cd": 0.0,
 		}
@@ -575,10 +587,9 @@ static func tick_romance_and_tryst(sim, _dt: float) -> void:
 		if inside_sr.size() == 2:
 			var s1: Dictionary = inside_sr[0]
 			var s2: Dictionary = inside_sr[1]
-			var handy_ok: bool = not ("handyman" in [s1.type, s2.type]) or (StaffProfiles.is_female(s1) != StaffProfiles.is_female(s2))
 			var has_amor: bool = str(s1.get("trait", "")) in ["amorous", "gossip"] or str(s2.get("trait", "")) in ["amorous", "gossip"]
 			var doctor_pair: bool = "doctor" in [s1.type, s2.type] and _hash_int("rest:%d:%d:%d" % [s1.id, s2.id, floori(now / 10.0)]) % 100 < 30
-			if handy_ok and (has_amor or doctor_pair) and now >= float(s1.get("flirt_cd", 0.0)) and now >= float(s2.get("flirt_cd", 0.0)):
+			if StaffProfiles.man_and_woman(s1, s2) and (has_amor or doctor_pair) and now >= float(s1.get("flirt_cd", 0.0)) and now >= float(s2.get("flirt_cd", 0.0)):
 				if _begin_staffroom_tryst(sim, sr0, s1, s2):
 					s1.flirt_cd = now + 55.0
 					s2.flirt_cd = now + 55.0
@@ -592,7 +603,8 @@ static func tick_romance_and_tryst(sim, _dt: float) -> void:
 		if not _can_flirt_in_corridor(sim, s): continue
 		for target in sim.S.staff:
 			if target.id == s.id: continue
-			if s.type == "handyman" and (target.type not in ["nurse", "receptionist"] or not StaffProfiles.is_female(target)): continue
+			if not StaffProfiles.man_and_woman(s, target): continue
+			if s.type == "handyman" and target.type not in ["nurse", "receptionist"]: continue
 			if now < float(target.get("flirt_cd", 0.0)) or is_in_romance_lock(sim, target): continue
 			if float(target.get("sr_ban_until", 0.0)) > now: continue
 			if not _can_flirt_in_corridor(sim, target): continue
